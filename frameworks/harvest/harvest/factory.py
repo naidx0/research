@@ -255,11 +255,12 @@ def record_tasks(cases: list[dict], labels: dict[str, str], confidence: float) -
     for i, c in enumerate(train):
         if i in known or sure[i] >= confidence:
             tasks.append({**env.label_task(c["text"], guess[i], names), "origin": "confirmed" if i in known else "spread",
-                          "confidence": sure[i], "case": c["id"], "pattern": c["pattern"], "split": "train", "time": c["time"]})
+                          "confidence": sure[i], "case": c["id"], "pattern": c["pattern"], "split": "train", "time": c["time"],
+                          "group": c["group"]})
     for c in cases:
         if c["split"] == "sealed" and truth[c["id"]] in names:
             tasks.append({**env.label_task(c["text"], truth[c["id"]], names), "origin": "confirmed", "case": c["id"],
-                          "pattern": c["pattern"], "split": "sealed", "time": c["time"]})
+                          "pattern": c["pattern"], "split": "sealed", "time": c["time"], "group": c["group"]})
     return tasks, {"confirmed": len(known), "spread": len(tasks) - len(known) - sum(t["split"] == "sealed" for t in tasks),
                    "left_out": len(train) - sum(t["split"] == "train" for t in tasks), "spread_check": checked}
 
@@ -384,6 +385,11 @@ def ask(url: str, model: str, prompt: list[dict], temperature: float, seed: int,
         return json.load(response)["choices"][0]["message"].get("content") or ""
 
 
+def evidence(task: dict) -> str:
+    """What a task shares with others that are not separate evidence: its group (a customer), else its session's start."""
+    return task.get("group") or task["time"] or task["id"]
+
+
 def interval(differences: list[float], groups: list[str] | None = None) -> list[float]:
     """95% bootstrap interval of a mean paired difference. Items of one group are drawn together:
     commands from one session resemble each other and are not separate evidence."""
@@ -443,7 +449,7 @@ def prove(home: Path, model: str, url: str, n: int, think: bool = False, workers
             scores[arm] = [env.reward(t["check"], x) for t, x in zip(exam, texts)]
             replies += [{"task": t["id"], "arm": arm, "reward": r, "reply": x} for t, r, x in zip(exam, scores[arm], texts)]
     gain = [b - a for a, b in zip(scores["alone"], scores["with_factory"])]
-    sessions = [t["time"] or t["id"] for t in exam]
+    sessions = [evidence(t) for t in exam]
     by_kind = {}
     for key in sorted({(t["check"]["kind"], t["origin"]) for t in exam}):
         rows = [i for i, t in enumerate(exam) if (t["check"]["kind"], t["origin"]) == key]

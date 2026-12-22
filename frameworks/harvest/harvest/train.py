@@ -29,7 +29,7 @@ STAGES = ("check", "base", "sft", "grpo", "result")
 SETTINGS = {
     "model": "Qwen/Qwen3-1.7B", "revision": None, "seed": 0, "dev": 200, "train": 0,  # train: 0 = every task
     "rank": 16, "epochs": 1, "lr": 2e-4, "batch": 16, "max_tokens": 1024,
-    "grpo_steps": 150, "grpo_pool": 1500, "grpo_lr": 2e-5, "grpo_prompts": 8, "grpo_samples": 8,
+    "grpo_steps": 50, "grpo_pool": 1500, "grpo_lr": 2e-5, "grpo_prompts": 8, "grpo_samples": 8,
 }
 
 

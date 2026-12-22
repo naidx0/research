@@ -276,6 +276,16 @@ class Records(unittest.TestCase):
         sft = {r["messages"][1]["content"].lower() for r in factory._read(home / "data/sft.jsonl")}
         self.assertEqual((len(exam), exam & sft), (10, set()))
 
+    def test_rows_of_one_customer_are_one_piece_of_evidence(self):
+        rows = [{"text": f"note {chr(97 + i % 26)}{chr(97 + i // 26)} on invoices", "kind": "ab"[i % 2], "who": f"c{i // 4}",
+                 "at": f"2026-01-{i % 28 + 1:02d}"} for i in range(40)]
+        write_jsonl(self.tmp / "r.jsonl", rows)
+        home = self.tmp / "f"
+        factory.save(home, mine.records(self.tmp / "r.jsonl", "text", "kind", "at", "who"))
+        factory.build(home)
+        exam = factory._tasks(home, "sealed")
+        self.assertEqual((len(exam), len({factory.evidence(t) for t in exam})), (8, 2))
+
     def test_piped_output_is_utf8_whatever_the_code_page(self):
         write_jsonl(self.tmp / "r.jsonl", [{"text": f"check {i} passed \u2713 \u9000\u6b3e"} for i in range(6)])
         environ = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"} | {"PYTHONIOENCODING": "cp1252"}

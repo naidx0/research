@@ -239,7 +239,7 @@ def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool =
     out = home / "runs" / f"{re.sub(r'[^a-z0-9.]+', '-', settings['model'].split('/')[-1].lower())}-{key}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "run.json").write_text(text + "\n", encoding="utf-8", newline="\n")
-    (out / "sessions.json").write_text(json.dumps({t["id"]: t["time"] or t["id"] for t in exam}), encoding="utf-8")
+    (out / "sessions.json").write_text(json.dumps({t["id"]: factory.evidence(t) for t in exam}), encoding="utf-8")
     if bundle:
         pack(data, out, bundle)
         return {"bundle": str(bundle), "out": str(out)}
