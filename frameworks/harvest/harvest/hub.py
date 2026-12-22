@@ -48,10 +48,15 @@ def rows(spec: str, limit: int = 20_000) -> list[dict]:
         raise SystemExit(f"harvest: {name} has {', '.join(sorted({s['config'] + ':' + s['split'] for s in splits})) or 'no such config'}")
     where = {"config": chosen["config"], "split": chosen["split"]}
     first = ask("rows", **where, offset=0, length=PAGE)
-    names = {f["name"]: f["type"]["names"] for f in first["features"] if f["type"].get("_type") == "ClassLabel"}
+    kinds = {f["name"]: f["type"].get("feature", f["type"]) if isinstance(f["type"], dict) else f["type"][0] for f in first["features"]}
+    names = {k: t["names"] for k, t in kinds.items() if isinstance(t, dict) and t.get("_type") == "ClassLabel"}
+
+    def named(key: str, v):
+        if key in names and isinstance(v, list):
+            return [named(key, x) for x in v]
+        return names[key][v] if key in names and isinstance(v, int) and v >= 0 else v
     pages, wanted = -(-first["num_rows_total"] // PAGE), -(-limit // PAGE)
     offsets = [PAGE * (i * pages // min(pages, wanted)) for i in range(1, min(pages, wanted))]
     with ThreadPoolExecutor(4) as pool:
         got = [first, *pool.map(lambda o: ask("rows", **where, offset=o, length=PAGE), offsets)]
-    return [{k: names[k][v] if k in names and isinstance(v, int) and v >= 0 else v for k, v in r["row"].items()}
-            for page in got for r in page["rows"]]
+    return [{k: named(k, v) for k, v in r["row"].items()} for page in got for r in page["rows"]]

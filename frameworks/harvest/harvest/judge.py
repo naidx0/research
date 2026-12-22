@@ -108,6 +108,25 @@ def _differ(kind: str, a: str, b: str) -> bool:
     return env.clean_label(env.answer_text(a)) != env.clean_label(env.answer_text(b))
 
 
+def attempt(home: Path, task: str, reply: str) -> dict:
+    """Score one reply to a training task, and say what is wrong with it. Exam tasks stay closed."""
+    found = next((t for t in factory._tasks(home, "train") if t["id"] == task), None)
+    if not found:
+        raise SystemExit(f"harvest: no training task {task}")
+    check, paid = found["check"], env.reward(found["check"], reply)
+    why = ""
+    if paid < 1.0 and check["kind"] == "bash":
+        said = env.answer_text(reply)
+        got, want = env.shell_words(said) or [], env.shell_words(check["reference"]) or []
+        at = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+        why = env.syntax_error(said) or f"The shell reads it, but it is another command from {' '.join(got[at:at + 3])[:80] or 'its end'!r} on."
+    elif paid < 1.0 and check["kind"] == "call":
+        said = env.answer_json(reply) or {}
+        args = said.get("arguments") if isinstance(said.get("arguments"), dict) else {}
+        why = "; ".join(env.violations(check["contract"], str(said.get("tool")), args)) or "An argument that was right was changed."
+    return {"task": task, "reward": paid, "why": why}
+
+
 def audit(home: Path, n: int = 300) -> dict:
     exam = factory._tasks(home, "sealed")
     if not exam:

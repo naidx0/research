@@ -98,6 +98,22 @@ class Environments(Temporary):
         self.assertIn("data/data/checks/sum.py", zipfile.ZipFile(self.tmp / "b.zip").namelist())
 
 
+class Attempts(Temporary):
+    def test_a_refused_answer_is_explained_and_the_exam_stays_closed(self):
+        good = 'grep -n "alpha beta" src/main.py | head -20'
+        kept = [{**env.bash_task(good.replace('"', "", 1), good, "eof", same_words=True), "group": str(i), "split": s}
+                for i, s in enumerate(("train", "sealed"))]
+        kept[1] |= env.bash_task('ls "a b', 'ls "a b"', "eof", same_words=True)
+        plug.load(self.home, self.environment(kept, None))
+        task, exam = (factory._tasks(self.home, side)[0]["id"] for side in ("train", "sealed"))
+        got = [judge.attempt(self.home, task, x) for x in (good, good[:-2], good.replace('"', "", 1))]
+        self.assertEqual([g["reward"] for g in got], [1.0, 0.0, 0.0])
+        self.assertIn("another command from '-'", got[1]["why"])
+        self.assertIn("unexpected EOF", got[2]["why"])
+        with self.assertRaisesRegex(SystemExit, "no training task"):
+            judge.attempt(self.home, exam, "ls")
+
+
 class Names(unittest.TestCase):
     def paid(self, reply: str, reference: str = "lost_card", taken: tuple = ("Card delivery",)) -> float:
         return env.reward({"kind": "name", "reference": reference, "taken": list(taken)}, reply)
@@ -217,12 +233,13 @@ class Hub(unittest.TestCase):
             if "/splits" in url:
                 return {"splits": [{"config": "c", "split": "train"}, {"config": "c", "split": "test"}]}
             offset = int(re.search(r"offset=(\d+)", url)[1])
-            return {"num_rows_total": 1000, "features": [{"name": "y", "type": {"_type": "ClassLabel", "names": ["no", "yes"]}}],
-                    "rows": [{"row": {"text": str(offset + i), "y": i % 2}} for i in range(100)]}
+            classes = {"_type": "ClassLabel", "names": ["no", "yes"]}
+            return {"num_rows_total": 1000, "features": [{"name": "y", "type": classes}, {"name": "many", "type": {"_type": "List", "feature": classes}}],
+                    "rows": [{"row": {"text": str(offset + i), "y": i % 2, "many": [1, 0]}} for i in range(100)]}
         with mock.patch.object(hub, "get", answer):
             got = hub.rows("hf:a/b:test", 300)
             self.assertEqual([r["text"] for r in got[::100]], ["0", "300", "600"])
-            self.assertEqual({r["y"] for r in got}, {"no", "yes"})
+            self.assertEqual(({r["y"] for r in got}, got[0]["many"]), ({"no", "yes"}, ["yes", "no"]))
             with self.assertRaisesRegex(SystemExit, "a/b has c:test, c:train"):
                 hub.rows("hf:a/b:validation")
 

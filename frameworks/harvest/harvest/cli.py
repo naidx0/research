@@ -68,6 +68,8 @@ def _factory(args) -> int:
         _print(factory.build(home, args.limit, args.confidence, args.exam))
     elif args.step == "load":
         _print(plug.load(home, args.folder, args.sealed))
+    elif args.step == "try":
+        _print(judge.attempt(home, args.task, args.reply if args.reply is not None else sys.stdin.buffer.read().decode("utf-8")))
     elif args.step == "judge":
         got = judge.audit(home, args.n)
         _print(got)
@@ -136,6 +138,10 @@ def _factory_args(sub, filters) -> None:
     e.add_argument("--sealed", type=float, default=0.2, help="share held out when the tasks name no split (default 0.2)")
     j = step.add_parser("judge", help="audit the reward with answers whose verdict is known; exit 1 if it is not fit to train on")
     j.add_argument("-n", type=int, default=300, help="exam tasks to try (default 300)")
+
+    y = step.add_parser("try", help="score one answer to a training task and say what is wrong with it")
+    y.add_argument("task", help="id in data/tasks/train.jsonl")
+    y.add_argument("--reply", help="the answer (default: read from standard input)")
 
     b = step.add_parser("build", help="write gated RL tasks, SFT rows, preference pairs and the playbook")
     b.add_argument("--limit", type=int, default=1000, help="broken-copy training tasks to try (default 1000)")
