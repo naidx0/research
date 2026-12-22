@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import colab, corpus, curate, factory, judge, mine, plug, rl, sft, signals, stats, train
+from . import colab, corpus, curate, factory, judge, mine, plug, rl, serve, sft, signals, stats, train
 from .sources import HARNESSES, discover
 
 
@@ -78,6 +78,8 @@ def _factory(args) -> int:
         _print(factory.prove(home, args.model, args.url, args.n, args.think, args.workers))
     elif args.step == "difficulty":
         _print(factory.difficulty(home, args.model, args.url, args.n, args.samples, args.workers))
+    elif args.step == "serve":
+        _print(serve.install(args.run if args.run.is_dir() else home / "runs" / args.run, args.name, args.quantize))
     elif args.step == "train":
         settings = {k: v for k in train.SETTINGS if (v := getattr(args, k, None)) is not None}
         got = colab.run(home, settings, tuple(args.gpu.upper().split(",")), args.keep, args.pack)
@@ -160,6 +162,11 @@ def _factory_args(sub, filters) -> None:
             v.add_argument("--think", action="store_true", help="let a reasoning model think")
         else:
             v.add_argument("--samples", type=int, default=4)
+
+    o = step.add_parser("serve", help="merge a trained run into its base model and run it on this computer with Ollama (needs uv)")
+    o.add_argument("run", type=Path, help="run folder, or its name under runs/")
+    o.add_argument("--as", dest="name", required=True, help="name for the model in Ollama")
+    o.add_argument("--quantize", choices=serve.FORMATS, default="q8_0", help="weight format (default q8_0)")
 
     t = step.add_parser("train", help="train a LoRA adapter on Google Colab and score it on the sealed tasks",
                         description="Uploads the built tasks to a Colab machine on your account, runs harvest/train.ipynb there, "

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fixtures import write_jsonl  # noqa: E402
-from harvest import colab, curate, env, factory, hub, judge, mine, plug  # noqa: E402
+from harvest import colab, curate, env, factory, hub, judge, mine, plug, serve  # noqa: E402
 
 HAS_SKLEARN = importlib.util.find_spec("sklearn") is not None
 STRICT = "def check(spec, reply):\n    return float(reply.strip() == str(spec['sum']))\n"
@@ -112,6 +112,51 @@ class Attempts(Temporary):
         self.assertIn("unexpected EOF", got[2]["why"])
         with self.assertRaisesRegex(SystemExit, "no training task"):
             judge.attempt(self.home, exam, "ls")
+
+
+class Serving(Temporary):
+    def test_the_local_model_gets_the_prompt_training_used(self):
+        rendered = f"<|im_start|>system\n{serve.SYSTEM}<|im_end|>\n<|im_start|>user\n{serve.USER}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        got = serve.modelfile(rendered, "<|im_end|>")
+        self.assertIn('TEMPLATE """<|im_start|>system\n{{ .System }}<|im_end|>\n<|im_start|>user\n{{ .Prompt }}<|im_end|>\n'
+                      '<|im_start|>assistant\n<think>\n\n</think>\n\n{{ .Response }}"""', got)
+        self.assertIn('PARAMETER stop "<|im_end|>"', got)
+        with self.assertRaisesRegex(SystemExit, "chat template"):
+            serve.modelfile(f"{serve.USER} only", "x")
+
+    def test_the_untrained_weights_next_to_the_description_are_left_alone(self):
+        for name in ("config.json", "tokenizer.json", "merges.txt", "model.safetensors", "model.safetensors.index.json", "generation_config.json"):
+            (self.tmp / name).write_text("{}", encoding="utf-8")
+        self.assertEqual([f.name for f in serve.described(self.tmp)], ["config.json", "merges.txt", "tokenizer.json"])
+
+    def test_a_copy_that_lost_its_training_is_removed(self):
+        plug.load(self.home, self.environment(sums()))
+        exam, run = factory._tasks(self.home, "sealed"), self.home / "runs/r"
+        (run / "adapter").mkdir(parents=True)
+        (run / "adapter/adapter_model.safetensors").write_bytes(b"w")
+        versions = {"transformers": "1", "peft": "1"}
+        (run / "result.json").write_text(json.dumps({"adapter_sha256": serve.train.sha256(run / "adapter/adapter_model.safetensors"),
+                                                     "trained": "sft", "model": "m", "versions": versions}), encoding="utf-8")
+        write_jsonl(run / "sft/sft.jsonl", [{"task": t["id"], "split": "sealed", "reward": 1.0} for t in exam])
+        ran = []
+        run_ = lambda command, **_: ran.append(command[:2]) or mock.Mock(returncode=0)  # noqa: E731
+        answers = {t["prompt"][1]["content"]: t["solution"] for t in exam}
+        with mock.patch.object(serve.subprocess, "run", run_), mock.patch.object(serve.shutil, "which", return_value="x"), \
+                mock.patch.object(serve, "converter", return_value=Path("c.py")):
+            with mock.patch.object(factory, "ask", lambda url, model, prompt, *_: answers[prompt[1]["content"]]):
+                self.assertEqual(serve.install(run, "good")["exam_again"], {"tasks": 12, "on_the_gpu": 1.0, "here": 1.0})
+            self.assertNotIn(["ollama", "rm"], ran)
+            with mock.patch.object(factory, "ask", lambda *_: "7"), self.assertRaisesRegex(SystemExit, "scores 0% where the trained model scored 100%"):
+                serve.install(run, "bad")
+        self.assertEqual(ran[-1], ["ollama", "rm"])
+
+    def test_an_adapter_that_was_not_scored_is_not_served(self):
+        run = self.tmp / "run"
+        (run / "adapter").mkdir(parents=True)
+        (run / "adapter/adapter_model.safetensors").write_bytes(b"other")
+        (run / "result.json").write_text(json.dumps({"adapter_sha256": "0" * 64}), encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "not the one this run was scored with"):
+            serve.install(run, "x")
 
 
 class Names(unittest.TestCase):
