@@ -26,6 +26,7 @@ import zipfile
 from pathlib import Path
 
 from . import factory, train
+from .corpus import write_atomic
 
 ROUTE = ("A100", "L4", "T4")
 PACKAGE = Path(__file__).resolve().parent
@@ -44,11 +45,44 @@ def command() -> list[str]:
     return [found]
 
 
+class Progress:
+    """`progress.json` in the run folder: what a dashboard shows while the run is going."""
+
+    def __init__(self, out: Path, model: str):
+        self.path, self.last = out / "progress.json", 0.0
+        self.state = {"status": "running", "model": model, "gpu": None, "stage": None, "done": [], "line": "",
+                      "started": int(time.time() * 1000), "points": []}
+        if self.path.is_file():  # the same run going on
+            old = json.loads(self.path.read_text(encoding="utf-8"))
+            self.state |= {k: old[k] for k in ("gpu", "started", "points")}
+        self.write()
+
+    def write(self, **changes) -> None:
+        self.state |= changes
+        self.state["done"] = [s for s in train.STAGES if (self.path.parent / s / "done.json").is_file()]
+        self.state["updated"], self.last = int(time.time() * 1000), time.monotonic()
+        write_atomic(self.path, json.dumps(self.state, ensure_ascii=False) + "\n")
+
+    def begin(self, stage: str | None) -> None:
+        self.write(stage=stage or "setup", points=[p for p in self.state["points"] if p["stage"] != stage])
+
+    def line(self, text: str) -> None:
+        if not text.strip():
+            return
+        self.state["line"] = text.strip()[-300:]
+        for key, found in (("loss", r"['\"]loss['\"]: '?([\d.eE+-]+)"), ("reward", r"rewards/\w+/mean['\"]: '?([\d.eE+-]+)")):
+            if m := re.search(found, text):
+                step = sum(p["stage"] == self.state["stage"] for p in self.state["points"]) + 1
+                self.state["points"] = [*self.state["points"], {"stage": self.state["stage"], "step": step, key: float(m[1])}][-400:]
+        if time.monotonic() - self.last > 2:
+            self.write()
+
+
 def say(text: str) -> None:
     print(f"[harvest] {text}", file=sys.stderr, flush=True)
 
 
-def colab(*args: str, timeout: float = 600, stream: Path | None = None) -> tuple[int, str]:
+def colab(*args: str, timeout: float = 600, stream: Path | None = None, watch=None) -> tuple[int, str]:
     """(exit code, output) of one CLI call. `stream` also shows the output live and appends it to a file."""
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1",
            # The CLI's own retries can spend minutes on a GPU type that has none free.
@@ -70,6 +104,8 @@ def colab(*args: str, timeout: float = 600, stream: Path | None = None) -> tuple
                 log.write(line)
                 log.flush()
                 print(line, end="", file=sys.stderr, flush=True)
+                if watch:
+                    watch(line)
         except BaseException:
             child.kill()
             raise
@@ -176,13 +212,13 @@ def cells() -> list[dict]:
     return [{"stage": c["metadata"].get("harvest"), "cell": c} for c in notebook["cells"] if c["cell_type"] == "code"]
 
 
-def execute(session: str, cell: dict, out: Path) -> int:
+def execute(session: str, cell: dict, out: Path, progress: Progress) -> int:
     """Run one cell, keeping its output in the run's own executed copy of the notebook."""
     notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "cell.ipynb"
         path.write_text(json.dumps({**notebook, "cells": [cell]}), encoding="utf-8")
-        code, _ = colab("exec", "-s", session, "-f", str(path), "--timeout", str(SILENCE), stream=out / "run.log")
+        code, _ = colab("exec", "-s", session, "-f", str(path), "--timeout", str(SILENCE), stream=out / "run.log", watch=progress.line)
         ran = path.with_name("cell_output.ipynb")
         if ran.is_file():
             kept = out / "executed.ipynb"
@@ -192,7 +228,7 @@ def execute(session: str, cell: dict, out: Path) -> int:
     return code
 
 
-def drive(session: str, data: dict[str, bytes], out: Path) -> bool:
+def drive(session: str, data: dict[str, bytes], out: Path, progress: Progress) -> bool:
     """Run every unfinished stage on one machine. False if the machine was lost on the way."""
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Path(tmp) / "bundle.zip"
@@ -212,7 +248,8 @@ def drive(session: str, data: dict[str, bytes], out: Path) -> bool:
         if name == "result" or (name and (out / name / "done.json").is_file()):
             continue
         for left in (2, 1, 0):
-            code = execute(session, item["cell"], out)
+            progress.begin(name)
+            code = execute(session, item["cell"], out, progress)
             if code == 0 and (not name or fetch(session, out, name)):
                 break
             if not is_alive(session):
@@ -240,6 +277,8 @@ def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool =
     out.mkdir(parents=True, exist_ok=True)
     (out / "run.json").write_text(text + "\n", encoding="utf-8", newline="\n")
     (out / "sessions.json").write_text(json.dumps({t["id"]: factory.evidence(t) for t in exam}), encoding="utf-8")
+    for path in sorted((home / "data/checks").glob("*.py")):  # the judge of a plugged-in environment
+        data[f"checks/{path.name}"] = path.read_bytes()
     if bundle:
         pack(data, out, bundle)
         return {"bundle": str(bundle), "out": str(out)}
@@ -247,15 +286,20 @@ def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool =
     if todo:
         say(f"{out.name}: {', '.join(todo)}")
         session = f"harvest-{key}"
+        progress = Progress(out, settings["model"])
         try:
             for machine in range(MACHINES):
                 if session not in (alive() or []):  # a run cut off on this side finds its machine again
-                    allocate(session, route)
-                if drive(session, data, out):
+                    progress.write(gpu=allocate(session, route))
+                if drive(session, data, out, progress):
                     break
                 say(f"starting machine {machine + 2} from the last finished stage")
             else:
                 raise SystemExit(f"harvest: lost {MACHINES} machines; run the same command to go on")
+            progress.write(status="done", stage=None)
+        except BaseException as exc:
+            progress.write(status="failed", error=str(exc) or type(exc).__name__)
+            raise
         finally:
             if not keep:
                 stop(session)

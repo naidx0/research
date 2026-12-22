@@ -115,6 +115,8 @@ class ColabRuns(unittest.TestCase):
         self.assertEqual(self.ran("new"), ["A100", "L4", "T4"])
         self.assertEqual(self.ran("exec"), ["setup", "check", "base", "sft", "grpo"])
         self.assertEqual(self.state()["live"], {})
+        seen = json.loads((Path(got["out"]) / "progress.json").read_text(encoding="utf-8"))
+        self.assertEqual((seen["status"], seen["gpu"], seen["done"]), ("done", "T4", ["check", "base", "sft", "grpo"]))
         self.assertEqual(got["arms"], {"alone": 0.25, "with_factory": 0.5, "sft": 0.8, "grpo": 1.0})
         book = json.loads((Path(got["out"]) / "executed.ipynb").read_text(encoding="utf-8"))
         self.assertEqual(len(book["cells"]), 5)
@@ -144,6 +146,9 @@ class ColabRuns(unittest.TestCase):
         with self.assertRaises(SystemExit):
             colab.run(self.home, {})
         self.assertEqual(self.state()["live"], {})
+        seen = json.loads(next(self.home.glob("runs/*/progress.json")).read_text(encoding="utf-8"))
+        self.assertEqual((seen["status"], seen["stage"], seen["done"]), ("failed", "sft", ["check", "base"]))
+        self.assertIn("failed three times", seen["error"])
         self.plan()
         before = len(self.ran("exec"))
         colab.run(self.home, {})
@@ -197,6 +202,21 @@ class ColabRuns(unittest.TestCase):
         self.assertIn("harvest/train.py", names)
         self.assertEqual({n for n in names if n.startswith("data/")}, {
             "data/data/sft.jsonl", "data/data/tasks/train.jsonl", "data/data/tasks/sealed.jsonl", "data/data/tasks/sealed.sha256"})
+
+
+class ProgressLines(unittest.TestCase):
+    def test_losses_and_rewards_become_points_of_their_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = colab.Progress(Path(tmp), "m")
+            p.begin("sft")
+            for text in ("{'loss': '1.25', 'grad_norm': '0.4', 'epoch': '0.1'}", "\n", "{'loss': 0.5, 'epoch': 0.2}"):
+                p.line(text)
+            p.begin("grpo")
+            p.line("{'loss': '1e-05', 'rewards/trl_reward/mean': '0.75'}")
+            p.write()
+            got = json.loads((Path(tmp) / "progress.json").read_text(encoding="utf-8"))["points"]
+        self.assertEqual([(g["stage"], g["step"], g.get("loss"), g.get("reward")) for g in got],
+                         [("sft", 1, 1.25, None), ("sft", 2, 0.5, None), ("grpo", 1, 1e-05, None), ("grpo", 2, None, 0.75)])
 
 
 class Splits(unittest.TestCase):

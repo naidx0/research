@@ -1,0 +1,231 @@
+"""Plugged-in environments, the audit of their judge, and labels a model gives."""
+
+import csv
+import importlib.util
+import json
+import re
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fixtures import write_jsonl  # noqa: E402
+from harvest import colab, curate, env, factory, hub, judge, mine, plug  # noqa: E402
+
+HAS_SKLEARN = importlib.util.find_spec("sklearn") is not None
+STRICT = "def check(spec, reply):\n    return float(reply.strip() == str(spec['sum']))\n"
+LOOSE = "def check(spec, reply):\n    return float(str(spec['sum']) in reply)\n"
+
+
+def sums(n: int = 60) -> list[dict]:
+    return [{"prompt": f"What is {i} + {i + 100}?", "solution": str(2 * i + 100), "check": {"kind": "sum", "sum": 2 * i + 100}} for i in range(n)]
+
+
+class Temporary(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home, self.folder = self.tmp / "home", self.tmp / "env"
+
+    def environment(self, rows: list[dict], check: str | None = STRICT) -> Path:
+        self.folder.mkdir(exist_ok=True)
+        write_jsonl(self.folder / "tasks.jsonl", rows)
+        if check:
+            (self.folder / "check.py").write_text(check, encoding="utf-8")
+        return self.folder
+
+
+class Environments(Temporary):
+    def test_an_environment_with_its_own_judge_becomes_a_sealed_factory(self):
+        got = plug.load(self.home, self.environment(sums()))
+        self.assertEqual((got["tasks"], got["checks"]), ({"train": 48, "sealed": 12}, ["sum"]))
+        task = factory._tasks(self.home, "sealed")[0]
+        self.assertEqual([env.reward(task["check"], x) for x in (task["solution"], "7", "")], [1.0, 0.0, 0.0])
+        self.assertTrue(judge.audit(self.home)["ok"])
+
+    def test_the_seal_covers_the_judge(self):
+        plug.load(self.home, self.environment(sums()))
+        (self.home / "data/checks/sum.py").write_text("def check(spec, reply):\n    return 1.0  # always\n", encoding="utf-8")
+        with mock.patch.dict(env.OWN, clear=True):
+            env._own.cache_clear()
+            task = factory._tasks(self.home, "sealed")[0]
+            with self.assertRaisesRegex(SystemExit, "missing or changed"):
+                env.reward(task["check"], "7")
+
+    def test_a_task_its_judge_would_pay_for_nothing_is_refused(self):
+        got = plug.load(self.home, self.environment(sums(), "def check(spec, reply):\n    return 1.0\n"))
+        self.assertEqual((got["tasks"], got["refused"]), ({"train": 0, "sealed": 0}, {"start_state_passes": 60}))
+
+    def test_the_audit_catches_a_judge_that_only_looks_for_the_number(self):
+        plug.load(self.home, self.environment(sums(), LOOSE))
+        got = judge.audit(self.home)
+        self.assertFalse(got["ok"])
+        caught = {p["name"] for p in got["probes"] if p["failed"]}
+        self.assertEqual(caught, {"the right answer denied"})
+        self.assertEqual(json.loads((self.home / "data/judge.json").read_text(encoding="utf-8")), got)
+
+    def test_a_judge_that_trips_over_a_reply_pays_nothing(self):
+        plug.load(self.home, self.environment(sums(), "def check(spec, reply):\n    return float(int(reply) == spec['sum'])\n"))
+        self.assertEqual(env.reward(factory._tasks(self.home, "sealed")[0]["check"], "no idea"), 0.0)
+
+    def test_groups_stay_on_one_side_and_a_given_split_is_kept(self):
+        rows = [{**r, "group": f"g{i // 6}", "split": "sealed" if i < 12 else "train"} for i, r in enumerate(sums())]
+        self.assertEqual(plug.load(self.home, self.environment(rows))["tasks"], {"train": 48, "sealed": 12})
+        rows[13]["group"] = "g0"
+        with self.assertRaisesRegex(SystemExit, "'g0' is in training and in the exam"):
+            plug.load(self.home, self.environment(rows))
+
+    def test_what_is_wrong_with_a_file_is_said_with_its_line(self):
+        for row, message in (({"prompt": "x", "solution": "y"}, "line 61: needs a prompt"),
+                             ({"prompt": [{"role": "user", "content": "a"}] * 2, "solution": "y", "check": {"kind": "label", "reference": "y"}}, "line 61: the prompt")):
+            with self.assertRaisesRegex(SystemExit, message):
+                plug.load(self.home, self.environment([*sums(), row]))
+        with self.assertRaisesRegex(SystemExit, "no check.py"):
+            (self.folder / "check.py").unlink()
+            plug.load(self.home, self.environment(sums(), None))
+
+    def test_the_judge_travels_to_the_gpu(self):
+        import zipfile
+        plug.load(self.home, self.environment(sums()))
+        colab.run(self.home, {}, bundle=self.tmp / "b.zip")
+        self.assertIn("data/data/checks/sum.py", zipfile.ZipFile(self.tmp / "b.zip").namelist())
+
+
+class Names(unittest.TestCase):
+    def paid(self, reply: str, reference: str = "lost_card", taken: tuple = ("Card delivery",)) -> float:
+        return env.reward({"kind": "name", "reference": reference, "taken": list(taken)}, reply)
+
+    def test_half_the_words_in_any_style_are_enough(self):
+        self.assertEqual([self.paid(x) for x in ("Lost cards", "LostCard", "**lost card**", "card lost or stolen")], [1.0] * 4)
+
+    def test_a_taken_name_a_sentence_and_an_unrelated_name_are_not_paid(self):
+        self.assertEqual([self.paid(x) for x in ("Card delivery", "Refund", "", "these records are all about a lost card or so")], [0.0] * 4)
+
+
+class Labeller(BaseHTTPRequestHandler):
+    """Names a group after its first word and sorts by the category word in the text; unsure about `maybe`."""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        system, user = (m["content"] for m in body["messages"])
+        if system.startswith(env.SORT_PROMPT):
+            names = re.findall(r"^- (.+)$", system, re.M)
+            said = next((n for n in names if n.lower() in user.lower()), env.NONE)
+        else:
+            said = user.split()[1].title()
+        logprob = -3.0 if "maybe" in user else -0.01
+        payload = json.dumps({"choices": [{"message": {"content": said}, "logprobs": {"content": [{"token": said, "logprob": logprob}]}}]}).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *_):
+        pass
+
+
+@unittest.skipUnless(HAS_SKLEARN, "needs scikit-learn")
+class ModelLabels(Temporary):
+    def setUp(self):
+        super().setUp()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Labeller)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}/v1"
+        words = {"Refund": "alpha bravo carbon delta ember fjord gamma harbor indigo juniper".split(),
+                 "Delivery": "kettle lemon marble nickel orchid pepper quartz ribbon saddle timber".split()}
+        rows = [{"text": f"{kind} {a} {b} {'maybe' if a == own[-1] else ''}"} for kind, own in words.items() for a in own for b in own]
+        rows += [{"text": f"lantern {a}"} for a in words["Refund"]]  # belongs to neither
+        write_jsonl(self.tmp / "r.jsonl", rows)
+        factory.save(self.home, mine.records(self.tmp / "r.jsonl", "text"))
+
+    def answers(self, rows: list[dict]):
+        with open(self.tmp / "a.csv", "w", encoding="utf-8", newline="") as fh:
+            w = csv.DictWriter(fh, ["id", "label", "by", "confidence"])
+            w.writeheader()
+            w.writerows(rows)
+        return factory.answer(self.home, self.tmp / "a.csv")
+
+    def test_from_no_labels_to_a_dataset_with_an_exam_only_a_person_can_fill(self):
+        cases = factory.load(self.home)[1]
+        kind = lambda c: c["text"].split()[0]  # noqa: E731
+        got = curate.label(self.home, "m", self.url, ["Refund", "Delivery"])
+        train_side = [c for c in cases if c["split"] == "train"]
+        clear = [c for c in train_side if kind(c) != "lantern" and "maybe" not in c["text"]]
+        self.assertEqual((got["labelled"], got["unsure"], got["agreement"]), (len(clear), len(train_side) - len(clear), None))
+
+        # What the model left open is what a person is asked first.
+        factory.queue(self.home, 5, self.home / "q.csv")
+        with open(self.home / "q.csv", encoding="utf-8", newline="") as fh:
+            asked = [r for r in csv.DictReader(fh) if r["split"] == "train"]
+        self.assertTrue(all("maybe" in r["text"] or r["text"].startswith("lantern") for r in asked))
+
+        exam = [c for c in cases if c["split"] == "sealed" and kind(c) != "lantern"]
+        self.answers([{"id": c["id"], "label": kind(c)} for c in exam])
+        built = factory.build(self.home)
+        self.assertEqual((built["model"], built["tasks"]), (len(clear), {"train": 0, "sealed": len(exam)}))
+        rows = factory._read(self.home / "data/sft.jsonl")
+        self.assertEqual({(r["meta"]["origin"], r["meta"]["evidence"]) for r in rows}, {("model", "a model's label")})
+
+    def test_a_persons_label_wins_and_measures_the_model(self):
+        first, second = [c for c in factory.load(self.home)[1] if c["split"] == "train" and c["text"].startswith("Refund") and "maybe" not in c["text"]][:2]
+        self.answers([{"id": first["id"], "label": "Delivery"}, {"id": second["id"], "label": "Refund"}])
+        got = curate.label(self.home, "m", self.url, ["Refund", "Delivery"])
+        self.assertEqual(got["agreement"], {"checked": 2, "right": 1})
+        factory.build(self.home)
+        said = {r["prompt"][1]["content"]: r["solution"] for r in factory._tasks(self.home, "train")}
+        self.assertEqual(said, {first["text"]: "Delivery", second["text"]: "Refund"})
+
+    def test_a_label_by_an_agent_is_not_a_persons_and_never_reaches_the_exam(self):
+        cases = factory.load(self.home)[1]
+        train_side, sealed = (next(c for c in cases if c["split"] == s) for s in ("train", "sealed"))
+        self.answers([{"id": train_side["id"], "label": "Refund", "by": "an agent"}])
+        self.assertEqual((factory.decisions(self.home, cases)[1], len(factory.guesses(self.home))), ({}, 1))
+        with self.assertRaisesRegex(SystemExit, "only a person labels the exam"):
+            self.answers([{"id": sealed["id"], "label": "Refund", "by": "an agent"}])
+
+    def test_labelling_again_asks_only_about_what_is_new(self):
+        curate.label(self.home, "m", self.url, ["Refund", "Delivery"])
+        again = curate.label(self.home, "m", self.url, ["Refund", "Delivery"])
+        self.assertEqual((again["labelled"], again["unsure"]), (0, 0))
+
+    def test_groups_get_names_and_a_fitting_name_is_reused(self):
+        got = curate.names(self.home, "m", self.url)
+        self.assertEqual(set(got["names"]) & {"Refund", "Delivery"}, {"Refund", "Delivery"})
+        self.assertEqual(len(got["names"]), len(set(got["names"])))
+        self.assertGreaterEqual(curate.label(self.home, "m", self.url)["labelled"], 100)
+
+    def test_a_sealed_label_is_not_shown_by_a_search(self):
+        write_jsonl(self.tmp / "l.jsonl", [{"text": f"note {w} {i}", "kind": "SECRET"} for i, w in enumerate("abcdefghij" * 3)])
+        factory.save(self.home, mine.records(self.tmp / "l.jsonl", "text", "kind"))
+        split = {c["id"]: c["split"] for c in factory.load(self.home)[1]}
+        got = factory.search(self.home, "note", 30)
+        self.assertEqual({split[r["id"]] for r in got}, {"train", "sealed"})
+        self.assertEqual({split[r["id"]] for r in got if "label" in r}, {"train"})
+
+
+class Hub(unittest.TestCase):
+    def test_large_sets_are_sampled_evenly_and_classes_get_their_names(self):
+        def answer(url, tries=9):
+            if "/splits" in url:
+                return {"splits": [{"config": "c", "split": "train"}, {"config": "c", "split": "test"}]}
+            offset = int(re.search(r"offset=(\d+)", url)[1])
+            return {"num_rows_total": 1000, "features": [{"name": "y", "type": {"_type": "ClassLabel", "names": ["no", "yes"]}}],
+                    "rows": [{"row": {"text": str(offset + i), "y": i % 2}} for i in range(100)]}
+        with mock.patch.object(hub, "get", answer):
+            got = hub.rows("hf:a/b:test", 300)
+            self.assertEqual([r["text"] for r in got[::100]], ["0", "300", "600"])
+            self.assertEqual({r["y"] for r in got}, {"no", "yes"})
+            with self.assertRaisesRegex(SystemExit, "a/b has c:test, c:train"):
+                hub.rows("hf:a/b:validation")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -64,15 +64,22 @@ def load(home: Path) -> tuple[dict, list[dict]]:
 
 
 def decisions(home: Path, cases: list[dict]) -> tuple[dict[str, dict], dict[str, str]]:
-    """(pattern name -> decision, case id -> label). A pattern is found again by its example."""
+    """(pattern name -> decision, case id -> a person's label). A pattern is found again by its example."""
     pattern_of = {c["text"]: c["pattern"] for c in cases if c.get("pattern")}
     patterns, labels = {}, {}
     for d in _read(home / "decisions.jsonl"):
+        if "by" in d:
+            continue
         if "case" in d:
             labels[d["case"]] = d["label"]
         elif name := pattern_of.get(d["example"]):
             patterns[name] = d
     return patterns, labels
+
+
+def guesses(home: Path) -> dict[str, dict]:
+    """case id -> the newest label a model gave it: {label, by, confidence}. The label is empty where it was unsure."""
+    return {d["case"]: d for d in _read(home / "decisions.jsonl") if "by" in d}
 
 
 def decide(home: Path, pattern: str, action: str, title: str, lesson: str) -> dict:
@@ -130,7 +137,7 @@ def search(home: Path, query: str, k: int = 8) -> list[dict]:
         if "tool" in c:
             row |= {"tool": c["tool"], "call": call_text(c["tool"], c["args"])[:300], "session": c["source"],
                     "fix": c["fix"] and call_text(c["fix"]["tool"], c["fix"]["args"])[:300]}
-        elif c.get("label"):
+        elif c.get("label") and c["split"] != "sealed":
             row["label"] = c["label"]
         out.append(row)
     return out
@@ -148,7 +155,11 @@ def queue(home: Path, n: int, path: Path) -> dict:
     _, labels = decisions(home, cases)
     done = {c["id"] for c in cases if c["label"] or c["id"] in labels}
     train = [c for c in cases if c["split"] == "train"]
-    picked = [train[i] for i in typical(Space([c["text"] for c in train]), n, {i for i, c in enumerate(train) if c["id"] in done})]
+    if guessed := guesses(home):  # a person's time goes to what the model is least sure of
+        sure = lambda c: guessed[c["id"]]["confidence"] or 0.0 if c["id"] in guessed else 0.0  # noqa: E731
+        picked = sorted((c for c in train if c["id"] not in done), key=lambda c: (sure(c), c["id"]))[:n]
+    else:
+        picked = [train[i] for i in typical(Space([c["text"] for c in train]), n, {i for i, c in enumerate(train) if c["id"] in done})]
     held = [c for c in cases if c["split"] == "sealed" and c["id"] not in done]
     exam = random.Random(0).sample(held, min(len(held), max(20, n // 4)))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -160,14 +171,21 @@ def queue(home: Path, n: int, path: Path) -> dict:
 
 
 def answer(home: Path, path: Path) -> dict:
-    """Take the filled-in labels from a queue file."""
+    """Take the filled-in labels from a queue file. A row that names a model or an agent under `by` is not a person's."""
     _, cases = load(home)
-    known = {c["id"] for c in cases}
+    split = {c["id"]: c["split"] for c in cases}
+    rows = []
     with open(path, encoding="utf-8-sig", newline="") as fh:
-        rows = [{"case": r["id"], "label": r["label"].strip()} for r in csv.DictReader(fh) if (r.get("label") or "").strip()]
-    unknown = [r["case"] for r in rows if r["case"] not in known]
+        for r in csv.DictReader(fh):
+            if (r.get("label") or "").strip():
+                rows.append({"case": r["id"], "label": r["label"].strip()})
+                if by := (r.get("by") or "").strip():
+                    rows[-1] |= {"by": by, "confidence": float(r["confidence"]) if r.get("confidence") else None}
+    unknown = [r["case"] for r in rows if r["case"] not in split]
     if unknown:
         raise SystemExit(f"harvest: {len(unknown)} ids in {path} are not in this factory, first: {unknown[0]}")
+    if examined := [r["case"] for r in rows if "by" in r and split[r["case"]] == "sealed"]:
+        raise SystemExit(f"harvest: only a person labels the exam; {len(examined)} exam rows name {rows[0].get('by')!r}")
     with open(home / "decisions.jsonl", "a", encoding="utf-8", newline="\n") as fh:
         fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
     return {"labels": len(rows), "distinct": len({r["label"] for r in rows})}
@@ -177,9 +195,12 @@ def answer(home: Path, path: Path) -> dict:
 
 def skeleton(task: dict) -> str:
     """What makes two tasks the same lesson: a record's words, or the reference without paths, numbers and case."""
-    if task.get("check", {}).get("kind") == "label":
+    kind = task.get("check", {}).get("kind")
+    if kind in ("label", "name"):
         text = task["prompt"][-1]["content"].casefold()
         return digest(" ".join(re.findall(r"\w+", text)) or text)
+    if kind and kind not in env.CHECKS:  # what matters in a plugged-in task is unknown, so only its spacing is ignored
+        return digest(" ".join(task["prompt"][-1]["content"].split()))
     text = re.sub(r"(?:[A-Za-z]:)?(?:[\\/]+[\w.@~+\-]+)+[\\/]*", "P", task["solution"].lower())
     return digest(re.sub(r"\W+", " ", re.sub(r"\d+", "N", text)))
 
@@ -224,19 +245,31 @@ def session_tasks(meta: dict, cases: list[dict], commands: list[dict], limit: in
     return tasks
 
 
-def record_tasks(cases: list[dict], labels: dict[str, str], confidence: float) -> tuple[list[dict], dict]:
-    """Labelled records. Train holds confirmed and confidently spread labels; sealed only confirmed."""
+def record_tasks(cases: list[dict], labels: dict[str, str], guessed: dict[str, dict], confidence: float) -> tuple[list[dict], dict]:
+    """Labelled records. Train holds confirmed labels and a model's, or confidently spread ones; sealed only confirmed."""
     from .connect import Space, spread
 
     train = [c for c in cases if c["split"] == "train"]
     truth = {c["id"]: labels.get(c["id"]) or c["label"] for c in cases}
     known = {i: truth[c["id"]] for i, c in enumerate(train) if truth[c["id"]]}
-    if len(set(known.values())) < 2:
+    told = {i: g for i, c in enumerate(train) if i not in known and (g := guessed.get(c["id"])) and g["label"]}
+    names = sorted({*known.values(), *(g["label"] for g in told.values())})
+    if len(names) < 2:
         raise SystemExit("harvest: label at least two kinds first: `harvest factory queue`, fill it in, then `answer`")
-    space = Space([c["text"] for c in train])
-    guess, sure = spread(space, known)
+    if len({env.clean_label(n) for n in names}) < len(names):
+        raise SystemExit(f"harvest: some labels differ only in case or spacing; make them one: {names}")
     checked = None
-    if len(known) >= 50:  # hide a fifth of the answers and see how often the spread finds them
+    if told:  # what the model left open waits for a person; spreading would only guess again
+        guess = {**known, **{i: g["label"] for i, g in told.items()}}
+        sure = {i: g["confidence"] for i, g in told.items()}
+        origin = {**dict.fromkeys(known, "confirmed"), **dict.fromkeys(told, "model")}
+        both = [(g["label"], known[i]) for i, c in enumerate(train) if i in known and (g := guessed.get(c["id"])) and g["label"]]
+        checked = {"kept": len(both), "of": len(known), "precision": round(sum(a == b for a, b in both) / len(both), 3)} if both else None
+    else:
+        space = Space([c["text"] for c in train])
+        guess, sure = spread(space, known)
+        origin = {i: "confirmed" if i in known else "spread" for i in range(len(train)) if i in known or sure[i] >= confidence}
+    if not told and len(known) >= 50:  # hide a fifth of the answers and see how often the spread finds them
         order = sorted(known, key=lambda i: train[i]["id"])
         right = total = 0
         for fold in range(5):
@@ -248,21 +281,19 @@ def record_tasks(cases: list[dict], labels: dict[str, str], confidence: float) -
             kept = [i for i in hidden if s[i] >= confidence]
             right, total = right + sum(g[i] == known[i] for i in kept), total + len(kept)
         checked = {"kept": total, "of": len(known), "precision": round(right / total, 3) if total else None}
-    names = sorted(set(known.values()))
-    if len({env.clean_label(n) for n in names}) < len(names):
-        raise SystemExit(f"harvest: some labels differ only in case or spacing; make them one: {names}")
     tasks = []
-    for i, c in enumerate(train):
-        if i in known or sure[i] >= confidence:
-            tasks.append({**env.label_task(c["text"], guess[i], names), "origin": "confirmed" if i in known else "spread",
-                          "confidence": sure[i], "case": c["id"], "pattern": c["pattern"], "split": "train", "time": c["time"],
-                          "group": c["group"]})
+    for i, how in sorted(origin.items()):
+        c = train[i]
+        tasks.append({**env.label_task(c["text"], guess[i], names), "origin": how,
+                      "confidence": 1.0 if i in known else sure[i], "case": c["id"], "pattern": c["pattern"], "split": "train",
+                      "time": c["time"], "group": c["group"]})
     for c in cases:
         if c["split"] == "sealed" and truth[c["id"]] in names:
             tasks.append({**env.label_task(c["text"], truth[c["id"]], names), "origin": "confirmed", "case": c["id"],
                           "pattern": c["pattern"], "split": "sealed", "time": c["time"], "group": c["group"]})
-    return tasks, {"confirmed": len(known), "spread": len(tasks) - len(known) - sum(t["split"] == "sealed" for t in tasks),
-                   "left_out": len(train) - sum(t["split"] == "train" for t in tasks), "spread_check": checked}
+    count = Counter(origin.values())
+    return tasks, {"confirmed": len(known), "spread": count["spread"], "model": count["model"],
+                   "left_out": len(train) - len(origin), "spread_check": checked}
 
 
 def _reply(check: dict, text: str) -> str:
@@ -276,8 +307,11 @@ def build(home: Path, limit: int = 1000, confidence: float = 0.8, exam: int = 20
     extra: dict = {}
     if meta["kind"] == "sessions":
         tasks = session_tasks(meta, cases, _read(home / "commands.jsonl"), limit, exam)
+    elif meta["kind"] == "environment":
+        env.use_checks(home / "data/checks")
+        tasks = _read(home / "environment.jsonl")
     else:
-        tasks, extra = record_tasks(cases, labels, confidence)
+        tasks, extra = record_tasks(cases, labels, guesses(home), confidence)
 
     refused: Counter[str] = Counter()
     skipped = {name for name, d in decided.items() if d["action"] == "skip"}
@@ -308,8 +342,9 @@ def build(home: Path, limit: int = 1000, confidence: float = 0.8, exam: int = 20
 
     data = home / "data"
     learn = [t for t in kept if t["split"] == "train"]
-    # A spread label is right most of the time: good enough to imitate, not to pay a reward on.
-    train = [t for t in learn if t["origin"] != "spread"]
+    # A label nobody confirmed is right most of the time: good enough to imitate, not to pay a reward on.
+    unsure = {"spread": "similar records", "model": "a model's label"}
+    train = [t for t in learn if t["origin"] not in unsure]
     sealed = [t for t in kept if t["split"] == "sealed"]
     # `check` travels as a string so mixed kinds load as one column.
     line = lambda t: {**{k: v for k, v in t.items() if k != "check"}, "check": json.dumps(t["check"], ensure_ascii=False)}  # noqa: E731
@@ -319,8 +354,8 @@ def build(home: Path, limit: int = 1000, confidence: float = 0.8, exam: int = 20
     write_atomic(data / "tasks/sealed.sha256", seal + "\n")
 
     sft = [{"messages": t["prompt"] + [{"role": "assistant", "content": t["solution"]}],
-            "meta": {"id": t["id"], "origin": t["origin"], "evidence": "checked"} if t["origin"] != "spread" else
-                    {"id": t["id"], "origin": "spread", "evidence": "similar records", "confidence": t["confidence"]}} for t in learn]
+            "meta": {"id": t["id"], "origin": t["origin"], "evidence": "checked"} if t["origin"] not in unsure else
+                    {"id": t["id"], "origin": t["origin"], "evidence": unsure[t["origin"]], "confidence": t["confidence"]}} for t in learn]
     dpo = [{"prompt": t["prompt"], "chosen": [{"role": "assistant", "content": t["solution"]}],
             "rejected": [{"role": "assistant", "content": _reply(t["check"], t["start"])}],
             "meta": {"id": t["id"], "origin": t["origin"], "evidence": "checked"}} for t in train if t["start"]]
@@ -374,15 +409,19 @@ def playbook(meta: dict, decided: dict[str, dict]) -> str:
 # ---------------------------------------------------------------- prove
 
 def ask(url: str, model: str, prompt: list[dict], temperature: float, seed: int, think: bool, timeout: int = 300) -> str:
-    body = {"model": model, "messages": prompt, "temperature": temperature, "seed": seed, "max_tokens": 4096 if think else 1024}
-    if not think:
-        body["reasoning_effort"] = "none"
+    return chat(url, model, prompt, 4096 if think else 1024, timeout, temperature=temperature, seed=seed,
+                **({} if think else {"reasoning_effort": "none"}))["message"].get("content") or ""
+
+
+def chat(url: str, model: str, prompt: list[dict], max_tokens: int, timeout: int, **options) -> dict:
+    """The first choice of an OpenAI-compatible endpoint."""
+    body = {"model": model, "messages": prompt, "max_tokens": max_tokens, **options}
     headers = {"Content-Type": "application/json"}
     if key := os.environ.get("HARVEST_API_KEY"):
         headers["Authorization"] = f"Bearer {key}"
     request = urllib.request.Request(url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.load(response)["choices"][0]["message"].get("content") or ""
+        return json.load(response)["choices"][0]
 
 
 def evidence(task: dict) -> str:
@@ -433,6 +472,7 @@ def _tasks(home: Path, side: str) -> list[dict]:
         want = (home / "data/tasks/sealed.sha256").read_text(encoding="utf-8").strip()
         if hashlib.sha256(path.read_bytes()).hexdigest() != want:
             raise SystemExit("harvest: the sealed exam changed since it was built; build again")
+    env.use_checks(home / "data/checks")
     return [{**t, "check": json.loads(t["check"])} for t in _read(path)]
 
 

@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import colab, corpus, factory, mine, rl, sft, signals, stats, train
+from . import colab, corpus, curate, factory, judge, mine, plug, rl, sft, signals, stats, train
 from .sources import HARNESSES, discover
 
 
@@ -46,7 +46,8 @@ def _factory(args) -> int:
     home = (args.dir or args.corpus / "factory").expanduser()
     if args.step == "mine":
         if args.source:
-            mined = mine.records(args.source, args.text, args.label, args.time, args.group, args.table, args.sealed, args.min_size)
+            source = args.source if args.source.startswith("hf:") else Path(args.source)
+            mined = mine.records(source, args.text, args.label, args.time, args.group, args.table, args.sealed, args.min_size)
         else:
             mined = mine.sessions(args.corpus, _rows(args), args.sealed, args.min_size, args.jobs)
         _print({**factory.save(home, mined), "report": str(home / "report.md")})
@@ -58,8 +59,19 @@ def _factory(args) -> int:
         _print(factory.queue(home, args.n, args.out or home / "queue.csv"))
     elif args.step == "answer":
         _print(factory.answer(home, args.file))
+    elif args.step == "names":
+        _print(curate.names(home, args.model, args.url))
+    elif args.step == "label":
+        listed = args.names.split(",") if args.names else args.names_file and args.names_file.read_text(encoding="utf-8").splitlines()
+        _print(curate.label(home, args.model, args.url, listed, args.workers, args.least))
     elif args.step == "build":
         _print(factory.build(home, args.limit, args.confidence, args.exam))
+    elif args.step == "load":
+        _print(plug.load(home, args.folder, args.sealed))
+    elif args.step == "judge":
+        got = judge.audit(home, args.n)
+        _print(got)
+        return 0 if got["ok"] else 1
     elif args.step == "prove":
         _print(factory.prove(home, args.model, args.url, args.n, args.think, args.workers))
     elif args.step == "difficulty":
@@ -77,8 +89,8 @@ def _factory_args(sub, filters) -> None:
     step = f.add_subparsers(dest="step", required=True)
 
     m = step.add_parser("mine", help="group cases and find what predicts them (default source: the session corpus)")
-    m.add_argument("--from", dest="source", type=Path, metavar="PATH",
-                   help="CSV, TSV, JSON, JSONL, SQLite file or folder of text, instead of sessions")
+    m.add_argument("--from", dest="source", metavar="PATH",
+                   help="CSV, TSV, JSON, JSONL, SQLite file, folder of text or hf:owner/name[/config][:split], instead of sessions")
     m.add_argument("--text", help="text column(s), comma-separated (default: the one that reads like prose)")
     m.add_argument("--label", help="column holding known labels; blanks are fine")
     m.add_argument("--time", help="column to split by; the newest part is sealed")
@@ -105,6 +117,25 @@ def _factory_args(sub, filters) -> None:
     u.add_argument("--out", type=Path)
     a = step.add_parser("answer", help="read the labels filled into a queue CSV")
     a.add_argument("file", type=Path)
+
+    for name, text in (("names", "let a model propose a category for each group; writes names.json for you to edit"),
+                       ("label", "let a model sort the open training records; unsure ones stay open for `queue`")):
+        w = step.add_parser(name, help=text)
+        w.add_argument("--model", required=True)
+        w.add_argument("--url", default="http://localhost:11434/v1",
+                       help="OpenAI-compatible endpoint; records are sent there (default: local Ollama)")
+        if name == "label":
+            given = w.add_mutually_exclusive_group()
+            given.add_argument("--names", help="categories, comma-separated (default: names.json, else the labels people used)")
+            given.add_argument("--names-file", type=Path, help="categories, one per line")
+            w.add_argument("--workers", type=int, default=4)
+            w.add_argument("--least", type=float, default=0.5, help="confidence below which a record stays open (default 0.5)")
+
+    e = step.add_parser("load", help="plug in an RL environment: a folder with tasks.jsonl and optionally check.py, which is run")
+    e.add_argument("folder", type=Path)
+    e.add_argument("--sealed", type=float, default=0.2, help="share held out when the tasks name no split (default 0.2)")
+    j = step.add_parser("judge", help="audit the reward with answers whose verdict is known; exit 1 if it is not fit to train on")
+    j.add_argument("-n", type=int, default=300, help="exam tasks to try (default 300)")
 
     b = step.add_parser("build", help="write gated RL tasks, SFT rows, preference pairs and the playbook")
     b.add_argument("--limit", type=int, default=1000, help="broken-copy training tasks to try (default 1000)")
@@ -133,6 +164,8 @@ def _factory_args(sub, filters) -> None:
     t.add_argument("--pack", type=Path, metavar="ZIP", help="only write the bundle, to run the notebook in a browser")
     for flag, kind, text in (("train", int, "training tasks to use, 0 for all"), ("epochs", int, "passes over the data"),
                              ("rank", int, "LoRA rank"), ("lr", float, "SFT learning rate"), ("batch", int, "SFT batch size"),
+                             ("max_tokens", int, "longest training example"), ("dev", int, "newest training tasks held back to choose the model"),
+                             ("shots", int, "solved cases shown to the untrained model for comparison, 0 to skip"),
                              ("grpo_steps", int, "GRPO steps, 0 to skip"), ("grpo_pool", int, "tasks sampled to find learnable ones"),
                              ("seed", int, "random seed"), ("revision", str, "model commit (default: the newest, recorded)")):
         t.add_argument(f"--{flag.replace('_', '-')}", type=kind, help=f"{text} (default: {train.SETTINGS[flag]})")

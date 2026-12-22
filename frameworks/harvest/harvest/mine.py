@@ -297,7 +297,22 @@ def sessions(corpus: Path, rows: list[dict], sealed_frac: float = 0.2, min_size:
 
 # ---------------------------------------------------------------- any other data
 
-def _rows_of(path: Path, table: str | None):
+def seal(cases: list[dict], frac: float) -> None:
+    """Give every case a split: the newest groups are sealed. With no clock, a stable pseudo-random choice of groups."""
+    first: dict[str, str] = {}
+    for c in cases:
+        first[c["group"]] = min(first.get(c["group"], "~"), c["time"] or digest(c["group"]))
+    order = sorted(first, key=lambda g: (first[g], g))
+    sealed = set(order[len(order) - round(len(order) * frac):]) if frac else set()
+    for c in cases:
+        c["split"] = "sealed" if c["group"] in sealed else "train"
+
+
+def _rows_of(path: Path | str, table: str | None):
+    if str(path).startswith("hf:"):
+        from .hub import rows
+        yield from rows(str(path))
+        return
     kind = path.suffix.lower()
     if path.is_dir():
         for f in sorted(p for p in path.rglob("*") if p.suffix.lower() in (".txt", ".md", ".log")):
@@ -342,7 +357,7 @@ def text_column(rows: list[dict], skip: set[str]) -> str:
     return max(sorted(score), key=score.get)
 
 
-def records(path: Path, text: str | None = None, label: str | None = None, time: str | None = None,
+def records(path: Path | str, text: str | None = None, label: str | None = None, time: str | None = None,
             group: str | None = None, table: str | None = None, sealed_frac: float = 0.2, min_size: int = 5) -> dict:
     """Cases (one per distinct record), and patterns over the ones that are not sealed."""
     from .connect import Groups
@@ -369,14 +384,7 @@ def records(path: Path, text: str | None = None, label: str | None = None, time:
     for c in cases:
         if c.pop("conflict", False):
             c["label"] = None
-    # With no clock, the sealed part is a stable pseudo-random choice of groups.
-    first: dict[str, str] = {}
-    for c in cases:
-        first[c["group"]] = min(first.get(c["group"], "~"), c["time"] or digest(c["group"]))
-    order = sorted(first, key=lambda g: (first[g], g))
-    sealed = set(order[len(order) - round(len(order) * sealed_frac):]) if sealed_frac else set()
-    for c in cases:
-        c["split"] = "sealed" if c["group"] in sealed else "train"
+    seal(cases, sealed_frac)
     train = [c for c in cases if c["split"] == "train"]
     held = [c for c in cases if c["split"] == "sealed"]
     groups = Groups([c["text"] for c in train], min_size)

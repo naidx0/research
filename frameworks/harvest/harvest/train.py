@@ -28,6 +28,7 @@ from .corpus import write_atomic
 STAGES = ("check", "base", "sft", "grpo", "result")
 SETTINGS = {
     "model": "Qwen/Qwen3-1.7B", "revision": None, "seed": 0, "dev": 200, "train": 0,  # train: 0 = every task
+    "shots": 3,  # similar solved cases shown to the untrained model for comparison, 0 to skip
     "rank": 16, "epochs": 1, "lr": 2e-4, "batch": 16, "max_tokens": 1024,
     "grpo_steps": 50, "grpo_pool": 1500, "grpo_lr": 2e-5, "grpo_prompts": 8, "grpo_samples": 8,
 }
@@ -182,7 +183,7 @@ class Run:
     def score(self, model, tok, stage: str, arm: str, shots: bool = False) -> dict:
         rows = []
         for split, tasks in (("dev", self.dev), ("sealed", self.exam)):
-            prompts = factory.with_memory(tasks, self.train) if shots else [t["prompt"] for t in tasks]
+            prompts = factory.with_memory(tasks, self.train, self.set["shots"]) if shots else [t["prompt"] for t in tasks]
             rows += score(tasks, self.generate(model, tok, tasks, prompts), split)
         factory._write(self.out / stage / f"{arm}.jsonl", rows)
         got = {s: {"reward": rate(part), "exact": rate(part, "exact")} for s in ("dev", "sealed")
@@ -214,8 +215,10 @@ class Run:
 
     def base(self) -> dict:
         tok, model = self.tokenizer(), self.model()
-        return {"alone": self.score(model, tok, "base", "alone"),
-                "with_factory": self.score(model, tok, "base", "with_factory", shots=True)}
+        got = {"alone": self.score(model, tok, "base", "alone")}
+        if self.set["shots"]:
+            got["with_factory"] = self.score(model, tok, "base", "with_factory", shots=True)
+        return got
 
     def _amp(self) -> dict:
         import torch
