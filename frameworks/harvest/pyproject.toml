@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harvest-sessions"
+version = "0.1.0"
+description = "Turn coding-agent session logs into a redacted corpus, SFT data and RL environments."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["agents", "trajectories", "sft", "reinforcement-learning", "telemetry"]
+dependencies = []
+
+[project.scripts]
+harvest = "harvest.cli:main"
+
+[project.urls]
+Source = "https://github.com/naidx0/research/tree/main/frameworks/harvest"
+
+[tool.setuptools.packages.find]
+include = ["harvest*"]

@@ -48,6 +48,13 @@ class Layout(unittest.TestCase):
         )
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
 
+    def test_harvest_tests_pass(self):
+        out = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+            capture_output=True, text=True, cwd=ROOT / "frameworks/harvest",
+        )
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+
     def test_pages_root_points_at_the_inspector(self):
         page = (ROOT / "frameworks/executed-pivots/inspector/index.html").read_text(encoding="utf-8")
         self.assertIn("Pivot Inspector", page)

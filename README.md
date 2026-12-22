@@ -33,6 +33,14 @@ agent's skills directory and it knows the procedure. `frameworks/` holds the cod
       <br><br><a href="skills/fast-verification/SKILL.md">SKILL.md</a>
     </td>
   </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <h3><code>harvest</code></h3>
+      Turn the sessions coding agents leave on disk into redacted trajectories, telemetry, SFT data
+      and RL environments, and screen RL rollouts for copied fixes.
+      <br><br><a href="skills/harvest/SKILL.md">SKILL.md</a>
+    </td>
+  </tr>
 </table>
 
 ## frameworks
@@ -77,6 +85,15 @@ agent's skills directory and it knows the procedure. `frameworks/` holds the cod
       <br><br>On 546 labelled actions it pays 94 working steps where the keystroke reward pays 26.
       <br><br><a href="https://naidx0.github.io/research/">Open the walkthrough</a> ·
       <a href="https://github.com/naidx0/executed-pivots-public">Full project</a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <h3><code>harvest</code></h3>
+      Claude Code, Codex, omp and pi session logs to ATIF trajectories with secrets removed, then to
+      chat JSONL for SFT or to Repo2RLEnv for RL environments.
+      <br><br>On one workstation: 11.6 GB of logs to a 1.1 GB corpus in 91 s, 410 secrets removed.
+      <br><br><a href="frameworks/harvest/">Folder</a>
     </td>
   </tr>
 </table>
