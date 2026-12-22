@@ -1,4 +1,4 @@
-"""harvest: coding-agent session logs -> redacted corpus -> SFT data and RL environments."""
+"""harvest: session logs and other unlabelled data -> patterns, SFT data and RL environments."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import corpus, rl, sft, signals, stats
+from . import corpus, factory, mine, rl, sft, signals, stats
 from .sources import HARNESSES, discover
 
 
@@ -40,6 +40,84 @@ def _rows(args) -> list[dict]:
 
 def _print(obj) -> None:
     print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def _factory(args) -> int:
+    home = (args.dir or args.corpus / "factory").expanduser()
+    if args.step == "mine":
+        if args.source:
+            mined = mine.records(args.source, args.text, args.label, args.time, args.group, args.table, args.sealed, args.min_size)
+        else:
+            mined = mine.sessions(args.corpus, _rows(args), args.sealed, args.min_size, args.jobs)
+        _print({**factory.save(home, mined), "report": str(home / "report.md")})
+    elif args.step == "query":
+        _print(factory.search(home, args.words, args.n))
+    elif args.step == "decide":
+        _print(factory.decide(home, args.pattern, args.action, args.title, args.lesson))
+    elif args.step == "queue":
+        _print(factory.queue(home, args.n, args.out or home / "queue.csv"))
+    elif args.step == "answer":
+        _print(factory.answer(home, args.file))
+    elif args.step == "build":
+        _print(factory.build(home, args.limit, args.confidence))
+    elif args.step == "prove":
+        _print(factory.prove(home, args.model, args.url, args.n, args.think, args.workers))
+    elif args.step == "difficulty":
+        _print(factory.difficulty(home, args.model, args.url, args.n, args.samples, args.workers))
+    return 0
+
+
+def _factory_args(sub, filters) -> None:
+    f = sub.add_parser("factory", help="unlabelled data -> patterns, labels, gated tasks, measured result")
+    f.add_argument("--dir", type=Path, help="factory directory (default: <corpus>/factory)")
+    step = f.add_subparsers(dest="step", required=True)
+
+    m = step.add_parser("mine", help="group cases and find what predicts them (default source: the session corpus)")
+    m.add_argument("--from", dest="source", type=Path, metavar="PATH",
+                   help="CSV, TSV, JSON, JSONL, SQLite file or folder of text, instead of sessions")
+    m.add_argument("--text", help="text column(s), comma-separated (default: the one that reads like prose)")
+    m.add_argument("--label", help="column holding known labels; blanks are fine")
+    m.add_argument("--time", help="column to split by; the newest part is sealed")
+    m.add_argument("--group", help="column whose rows stay on one side of the split, e.g. customer_id")
+    m.add_argument("--table", help="SQLite table")
+    m.add_argument("--sealed", type=float, default=0.2, help="share held out from every choice (default 0.2)")
+    m.add_argument("--min-size", type=int, default=5, help="smallest pattern (default 5)")
+    m.add_argument("--jobs", type=int)
+    filters(m, subagents=True)
+
+    q = step.add_parser("query", help="cases most like a question or an error message, with their fixes")
+    q.add_argument("words")
+    q.add_argument("-n", type=int, default=8)
+
+    d = step.add_parser("decide", help="record what a session pattern is for")
+    d.add_argument("pattern", help="name in report.md, e.g. P3")
+    d.add_argument("action", choices=factory.ACTIONS,
+                   help="teach: its fixes become training pairs; rule: code or a lesson handles it; skip: neither")
+    d.add_argument("--title", required=True)
+    d.add_argument("--lesson", default="", help="one instruction for the playbook")
+
+    u = step.add_parser("queue", help="write the records most worth labelling to a CSV")
+    u.add_argument("-n", type=int, default=100)
+    u.add_argument("--out", type=Path)
+    a = step.add_parser("answer", help="read the labels filled into a queue CSV")
+    a.add_argument("file", type=Path)
+
+    b = step.add_parser("build", help="write gated RL tasks, SFT rows, preference pairs and the playbook")
+    b.add_argument("--limit", type=int, default=1000, help="broken-copy training tasks to try (default 1000)")
+    b.add_argument("--confidence", type=float, default=0.8, help="lowest confidence for a spread label (default 0.8)")
+
+    for name, text, n in (("prove", "score a model on sealed tasks, alone and shown similar solved cases", 100),
+                          ("difficulty", "find the training tasks a model solves only sometimes", 100)):
+        v = step.add_parser(name, help=text)
+        v.add_argument("--model", required=True)
+        v.add_argument("--url", default="http://localhost:11434/v1",
+                       help="OpenAI-compatible endpoint; prompts are sent there (default: local Ollama)")
+        v.add_argument("-n", type=int, default=n)
+        v.add_argument("--workers", type=int, default=2)
+        if name == "prove":
+            v.add_argument("--think", action="store_true", help="let a reasoning model think")
+        else:
+            v.add_argument("--samples", type=int, default=4)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -102,9 +180,13 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("audit", help="screen rollout trajectories for copied fixes and verifier tampering")
     a.add_argument("paths", nargs="*", type=Path, help="ATIF files or folders (default: the corpus)")
 
+    _factory_args(sub, filters)
+
     args = p.parse_args(argv)
     args.corpus = args.corpus.expanduser()
 
+    if args.cmd == "factory":
+        return _factory(args)
     if args.cmd == "export":
         found = discover(None if args.no_home else args.home, args.source, _harnesses(args.harness))
         _print(corpus.export(args.corpus, found, args.anonymize, args.name, args.jobs, args.force))

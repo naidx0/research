@@ -1,13 +1,15 @@
 ---
 name: harvest
-description: Turn coding-agent session logs (Claude Code, Codex, omp, pi) into a redacted trajectory corpus, harness telemetry, supervised fine-tuning data and RL environments, using the same ATIF format and Repo2RLEnv pipelines Reflection used to post-train Beam on its own repo. Use when asked to collect agent telemetry, mine sessions or git history for training data, build SFT data or RL environments from past work, check rollouts for reward hacking, or measure how agents use their tools.
+description: Turn unlabelled data (coding-agent session logs, CSV, JSONL, SQLite, text) into patterns, labels, supervised fine-tuning data, preference pairs and RL environments with deterministic rewards, and measure the result on sealed cases. Use when asked to curate or label raw data, find recurring failures or similar cases in session logs, collect agent telemetry, mine sessions or git history for training data, build SFT data or RL environments, check rollouts for reward hacking, or measure how agents use their tools.
 ---
 
 # Harvest
 
-Goal: the work agents already did on this machine becomes training data without a
-secret leaving it. Two outputs: chat JSONL for SFT, and Harbor tasks for RL that are
-kept only when the reference passes and a no-op fails.
+Goal: raw data already on this machine becomes training data without a secret leaving
+it. Two routes. The data factory (section 6) groups unlabelled cases, finds what causes
+them and builds small checked tasks; start there for "what should we train on?" or for
+any data that is not a session. Sections 3 and 4 turn whole sessions into chat JSONL and
+Harbor tasks.
 
 Code: https://github.com/naidx0/research/tree/main/frameworks/harvest (stdlib Python
 3.10+, MIT). Run from that folder with `python -m harvest`, or `pip install -e .` there
@@ -79,8 +81,40 @@ edited test files or touched `/tests` or the reward file; `review` when it only 
 another commit. Zero the reward of confirmed suspects before training, the screen
 Reflection added after Beam copied fixes from git history and PyPI.
 
+## 6. The data factory
+
+    pip install -e '.[factory]'
+    python -m harvest export && python -m harvest factory mine
+
+Then do the review; it is the part that needs judgment.
+
+1. Read `~/.harvest/factory/report.md`. For each large pattern compare the older and
+   sealed scores. A condition that held before and scores near zero on sealed calls
+   describes a problem that ended: do not train on it.
+2. Read real cases before naming a cause: `factory query "<error words>"`. The error
+   text can mislead; the condition column often says more.
+3. Record a decision per pattern: `factory decide P3 rule|teach|skip --title T --lesson L`.
+   - `rule`: code or one instruction prevents it. The default, and cheaper than training.
+   - `teach`: the recorded fixes are good examples. Look at several first; the next call
+     that worked is often about something else.
+   - `skip`: outages, refusals, noise. Never teach a way around a refusal.
+4. `factory build`, then read `refused` in the summary and ten rows of `data/sft.jsonl`.
+5. `factory prove --model NAME` scores a model on the sealed tasks alone and with the
+   factory's cases. Report the interval, not only the gain. `factory difficulty` keeps the
+   training tasks a model solves sometimes, the ones GRPO can learn from.
+6. Put `data/playbook.md` lessons where agents read them only when the owner agrees.
+
+Any other data: `factory --dir D mine --from FILE [--text COL --label COL --time COL
+--group COL]`, `queue`, fill in the label column, `answer`, `build`. Label from the text
+alone, leave a row blank when unsure, and use `--group` when one customer or document has
+many rows. RL tasks use confirmed labels only.
+
+For GRPO: `reward_funcs=[harvest.env.trl_reward]` on `data/tasks/train.jsonl`.
+
 ## Rules
 
+- `prove` and `difficulty` send prompts to `--url`. The default is local; a hosted model
+  receives private commands, so that needs the owner's yes.
 - Nothing leaves the machine without the owner's explicit yes: no dataset push, no
   public repo, no upload to a training provider. Publish private first; sessions carry
   client code.

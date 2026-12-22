@@ -36,8 +36,8 @@ agent's skills directory and it knows the procedure. `frameworks/` holds the cod
   <tr>
     <td colspan="2" valign="top">
       <h3><code>harvest</code></h3>
-      Turn the sessions coding agents leave on disk into redacted trajectories, telemetry, SFT data
-      and RL environments, and screen RL rollouts for copied fixes.
+      Turn unlabelled data, starting with the sessions coding agents leave on disk, into patterns,
+      labels, SFT data and RL environments, and measure the result on sealed cases.
       <br><br><a href="skills/harvest/SKILL.md">SKILL.md</a>
     </td>
   </tr>
@@ -92,7 +92,9 @@ agent's skills directory and it knows the procedure. `frameworks/` holds the cod
       <h3><code>harvest</code></h3>
       Claude Code, Codex, omp and pi session logs to ATIF trajectories with secrets removed, then to
       chat JSONL for SFT or to Repo2RLEnv for RL environments.
-      <br><br>On one workstation: 11.6 GB of logs to a 1.1 GB corpus in 91 s, 410 secrets removed.
+      Its data factory groups unlabelled cases, finds what causes them and gates every task it builds.
+      <br><br>On one workstation: 11.6 GB of logs, 4,503 distinct failures, 144 patterns. With 308 of
+      10,003 labels it reaches 63.2% on BANKING77; 308 random labels reach 44.3%.
       <br><br><a href="frameworks/harvest/">Folder</a>
     </td>
   </tr>
