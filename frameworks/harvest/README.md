@@ -106,6 +106,10 @@ measurable: +0.5, interval -0.5 to +1.4. The run keeps the SFT model, chosen on 
 training tasks. In a sample of 200 exam commands the closest training command shares 72% of
 its words. Neither of the 2 recorded failures in the exam was solved.
 
+Qwen3-1.7B on the same tasks: 20.3% untrained, 43.7% with examples, 95.7% after SFT (37 minutes),
+96.1% after 50 steps of GRPO. Trained, it is not measurably better than the 0.6B model: +1.3
+points, interval -0.4 to +3.0.
+
 *The reward had to be fixed first.* The first version paid for any command that parsed and
 kept 85% of the words. Of 551 paid answers, 102 were a different command: a quote closed in
 the wrong place parses too, with the rest of the pipeline inside a string. The shell must now
