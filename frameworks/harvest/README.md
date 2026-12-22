@@ -153,6 +153,10 @@ Qwen3-1.7B on the same tasks: 20.3% untrained, 43.7% with examples, 95.7% after 
 96.1% after 50 steps of GRPO. Trained, it is not measurably better than the 0.6B model: +1.3
 points, interval -0.4 to +3.0.
 
+*The judge, audited.* On 301 of the exam's tasks it refused 0 of 1,013 right answers written another
+way and paid 8 of 2,638 wrong ones, all of them on the two recorded failures, where it asks for 85%
+of the words.
+
 *The reward had to be fixed first.* The first version paid for any command that parsed and
 kept 85% of the words. Of 551 paid answers, 102 were a different command: a quote closed in
 the wrong place parses too, with the rest of the pipeline inside a string. The shell must now
@@ -175,6 +179,27 @@ every label that classifier scores 89.4%.
 | 154 | 52.2% | 37.9% | 32.1% |
 | 308 | 63.3% | 52.2% | 44.3% |
 | 770 | 74.5% | 69.0% | 61.6% |
+
+*A model that labels, shown what a person said.* The same 308 answers, but a local 4B model sorts
+the other 9,695 messages with the four most similar answered ones in its prompt
+(`label` after `answer`; `python bench/banking77.py --labeller MODEL --asked 308`): it labels 8,671
+of them, 83.9% correctly, and the classifier trained on the result scores **80.1%**, against 63.3%
+for spreading and 89.4% for labelling all 10,003. Its confidence means something: from the surest
+fifth to the least sure, 98%, 96%, 91%, 78% and 56% are right. 24 minutes on an RTX 2060.
+
+*A model trained to label.* `bench/curator.py` trains on 174 public labelled datasets and task groups
+and examines on 24 datasets the model has never seen (1,116 questions; intervals over datasets).
+
+| Fully right on unseen datasets | Untrained | Trained (SFT, one pass) | Gain, 95% interval |
+|---|---:|---:|---:|
+| Qwen3-1.7B, on 42 datasets | 25.3% | 47.8% | +15.3 to +30.9 points |
+| Qwen3-4B, on 174 datasets and task groups | 43.5% | 54.1% | +6.1 to +15.5 points |
+
+Much of the 1.7B gain is learning when to answer: untrained it said "none of these" to 67% of records
+that did fit. On 288 of the questions the trained 4B gets 58%, an untrained newer model of its size
+(Qwen3.5-4B) 57%, and Claude Opus 5.6 74%. On bank messages with 154 answers shown, the trained and
+the newer untrained model tie at 78%. So showing a model what a person said is what helps; training
+an older one only caught up with a newer one.
 
 Spread labels were right 60%, 70% and 83% of the time. That helps a model that imitates and
 would mislead one that is rewarded, so they go to `sft.jsonl` with their confidence and never
