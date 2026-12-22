@@ -419,6 +419,8 @@ def chat(url: str, model: str, prompt: list[dict], max_tokens: int, timeout: int
     headers = {"Content-Type": "application/json"}
     if key := os.environ.get("HARVEST_API_KEY"):
         headers["Authorization"] = f"Bearer {key}"
+    # Windows tries IPv6 first for `localhost`; a local model listens on IPv4, and every request would wait two seconds.
+    url = re.sub(r"^(https?://)localhost(?=[:/]|$)", r"\g<1>127.0.0.1", url)
     request = urllib.request.Request(url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)["choices"][0]

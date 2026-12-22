@@ -252,6 +252,18 @@ class ModelLabels(Temporary):
         with self.assertRaisesRegex(SystemExit, "only a person labels the exam"):
             self.answers([{"id": sealed["id"], "label": "Refund", "by": "an agent"}])
 
+    def test_a_model_on_localhost_is_reached_over_ipv4(self):
+        asked = []
+
+        def urlopen(request, timeout):
+            asked.append(request.full_url)
+            raise OSError
+        with mock.patch.object(factory.urllib.request, "urlopen", urlopen):
+            for url in ("http://localhost:1/v1", "https://localhost.example.com/v1"):
+                with self.assertRaises(OSError):
+                    factory.ask(url, "m", [], 0.0, 0, False)
+        self.assertEqual(asked, ["http://127.0.0.1:1/v1/chat/completions", "https://localhost.example.com/v1/chat/completions"])
+
     def test_labelling_again_asks_only_about_what_is_new(self):
         curate.label(self.home, "m", self.url, ["Refund", "Delivery"])
         again = curate.label(self.home, "m", self.url, ["Refund", "Delivery"])
