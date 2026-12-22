@@ -102,14 +102,21 @@ Then do the review; it is the part that needs judgment.
 5. `factory prove --model NAME` scores a model on the sealed tasks alone and with the
    factory's cases. Report the interval, not only the gain. `factory difficulty` keeps the
    training tasks a model solves sometimes, the ones GRPO can learn from.
-6. Put `data/playbook.md` lessons where agents read them only when the owner agrees.
+6. `factory train --model NAME` trains on Google Colab (SFT, then GRPO) and scores the result
+   on the sealed tasks. It uploads the tasks and spends Colab credits, so it needs the
+   owner's yes. Run it as a background job: half an hour to several hours. If it is cut off,
+   run the same command again. Read `gain_95`, `over_examples` (does training beat showing
+   examples?) and `exact` (is the reward being gamed?) in `result.json`. Raise the task
+   count first (`build --limit 12000 --exam 1000`); it mattered more than anything else.
+   Compare models on `dev`, never on the sealed score.
+7. Put `data/playbook.md` lessons where agents read them only when the owner agrees.
 
 Any other data: `factory --dir D mine --from FILE [--text COL --label COL --time COL
 --group COL]`, `queue`, fill in the label column, `answer`, `build`. Label from the text
 alone, leave a row blank when unsure, and use `--group` when one customer or document has
 many rows. RL tasks use confirmed labels only.
 
-For GRPO: `reward_funcs=[harvest.env.trl_reward]` on `data/tasks/train.jsonl`.
+To train elsewhere: `reward_funcs=[harvest.env.trl_reward]` on `data/tasks/train.jsonl`.
 
 ## Rules
 

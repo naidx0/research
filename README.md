@@ -93,8 +93,9 @@ agent's skills directory and it knows the procedure. `frameworks/` holds the cod
       Claude Code, Codex, omp and pi session logs to ATIF trajectories with secrets removed, then to
       chat JSONL for SFT or to Repo2RLEnv for RL environments.
       Its data factory groups unlabelled cases, finds what causes them and gates every task it builds.
-      <br><br>On one workstation: 11.6 GB of logs, 4,503 distinct failures, 144 patterns. With 308 of
-      10,003 labels it reaches 63.2% on BANKING77; 308 random labels reach 44.3%.
+      <br><br>From one workstation's logs it built 9,753 repair tasks; 20 minutes of training on a Colab T4
+      took Qwen3-0.6B from 7.6% to 94.5% on 867 sealed ones. With 308 of 10,003 labels it reaches
+      63.3% on BANKING77; 308 random labels reach 44.3%.
       <br><br><a href="frameworks/harvest/">Folder</a>
     </td>
   </tr>

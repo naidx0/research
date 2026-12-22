@@ -31,7 +31,8 @@ flowchart LR
   M --> D["decide / queue<br/>a reviewer names what matters"]
   D --> B["build<br/>every task gated"]
   B --> T["RL tasks, SFT rows,<br/>preference pairs, playbook"]
-  T --> P["prove<br/>sealed cases, before and after"]
+  T --> R["train<br/>SFT, then GRPO, on Colab"]
+  R --> P["sealed cases<br/>before and after"]
   P -. "new sessions" .-> M
 ```
 
@@ -42,6 +43,7 @@ python -m harvest factory query "unexpected EOF"        # similar cases and what
 python -m harvest factory decide P3 rule --title "Read first" --lesson "Read a file before editing it."
 python -m harvest factory build                         # data/: tasks, sft.jsonl, dpo.jsonl, playbook.md
 python -m harvest factory prove --model qwen3.5:4b      # any OpenAI-compatible endpoint; default local Ollama
+python -m harvest factory train --model Qwen/Qwen3-0.6B # a LoRA adapter, trained and scored on Google Colab
 
 python -m harvest factory --dir ./tickets mine --from tickets.csv --time created_at --group customer_id
 python -m harvest factory --dir ./tickets queue -n 200  # fill in the label column of queue.csv
@@ -49,12 +51,22 @@ python -m harvest factory --dir ./tickets answer ./tickets/queue.csv
 python -m harvest factory --dir ./tickets build
 ```
 
+**Training on Colab.** `train` needs the [Colab CLI](https://pypi.org/project/google-colab-cli/),
+signed in. It uploads the code and the built tasks to a machine on your account, runs
+[`harvest/train.ipynb`](harvest/train.ipynb) there, and brings back `runs/<model>-<id>/` with
+`result.json`, `adapter/`, every answer, and the notebook as it ran. It tries GPU types in order
+(`--gpu A100,L4,T4`), downloads each stage as it finishes, continues on a new machine when one is
+lost, and stops the machine at the end. The same command continues a run that was cut off. To
+use a browser instead, write the bundle with `--pack bundle.zip` and open the notebook in Colab.
+A T4 emulates bf16 and has 16 GB: models up to 4B fit, and models with linear-attention layers
+(Qwen3.5) train too slowly there to be useful.
+
 **The idea it generalises.** Repo2RLEnv turns a commit into an RL task: the code before the
 commit is the start, the commit is the reference, the tests are the reward, and the task is
 kept only if the reference scores 1 and doing nothing scores 0. None of that needs git. In a
 session log, a call that failed is the start, the call that then worked is the reference, and
 the reward is a check that parses the answer and never runs it. Three checks exist: the shell
-parses the command and it is still the same command; the call satisfies the contract learned
+parses the command and still sees the same words; the call satisfies the contract learned
 from that tool's successful calls; the label is the confirmed one. `build` also tries the known
 ways to score without solving (an empty reply, `true`, the command commented out, quoted or
 hidden in a heredoc, a call filled with junk) and refuses any task that pays for one. Commands
@@ -77,17 +89,34 @@ failed. The commands were being cut off. On the sealed calls it fails 0 of 135 t
 cause is gone and there is nothing to train. The gate reaches the same answer alone: the
 recorded commands parse, so "fix the quotes" is refused as a task.
 
-*Full loop.* 169 sealed shell-repair tasks, each asked twice at temperature 0: alone, and with
-the three most similar solved training tasks in the prompt. No weights were changed. 167 of
-the 169 are broken copies of real commands; 2 are recorded failures.
+*Training.* 9,753 gated tasks from those sessions, and an exam of 867 sealed ones from 173
+newer sessions: real commands that lost one quote, bracket or backslash. Qwen3-0.6B, LoRA
+rank 16, one pass, on one Colab T4 (`factory train`, `build --limit 12000 --exam 1000`).
 
-| Model (local) | Alone | With the factory's cases | Gain, 95% interval |
+| Qwen3-0.6B on the sealed exam | Repaired | Identical to the original |
+|---|---:|---:|
+| Untrained | 7.6% | 4.4% |
+| Untrained, shown three similar solved cases | 21.6% | 15.3% |
+| SFT on 320 tasks (1 minute of training) | 51.4% | 49.3% |
+| SFT on 9,553 tasks (20 minutes) | 94.5% | 94.4% |
+| The same, then 150 steps of GRPO (68 minutes) | 94.9% | 94.8% |
+
+SFT gains 86.9 points (95% interval 84.3 to 89.3, drawn over sessions). GRPO adds nothing
+measurable: +0.5, interval -0.5 to +1.4. The run keeps the SFT model, chosen on 200 held-out
+training tasks. In a sample of 200 exam commands the closest training command shares 72% of
+its words. Neither of the 2 recorded failures in the exam was solved.
+
+*The reward had to be fixed first.* The first version paid for any command that parsed and
+kept 85% of the words. Of 551 paid answers, 102 were a different command: a quote closed in
+the wrong place parses too, with the rest of the pipeline inside a string. The shell must now
+see the same words. `exact` is reported next to the reward to show such a gap early.
+
+*Prompting only.* `prove` on 166 of the sealed tasks with local models, no weights changed.
+
+| Model | Alone | With three similar cases | Gain, 95% interval |
 |---|---:|---:|---:|
-| qwen3.5 0.8B | 14.8% | 24.3% | +1.8 to +17.2 points |
-| qwen3.5 4B | 86.4% | 93.5% | +3.0 to +11.8 points |
-
-No sealed command has a near-copy in training: the closest shares 56% of its words. Neither
-model solved the 2 recorded failures in either arm.
+| qwen3.5 0.8B | 7.8% | 14.5% | -0.6 to +14.0 points |
+| qwen3.5 4B | 59.0% | 68.7% | +1.4 to +17.6 points |
 
 *Labels.* [BANKING77](https://github.com/PolyAI-LDN/task-specific-datasets) with its 10,003
 labels removed; `queue` picks what to ask, the answers are spread, and a linear classifier
@@ -97,10 +126,10 @@ every label that classifier scores 89.4%.
 | Labels asked for | Factory | Only the asked ones | Same number at random |
 |---:|---:|---:|---:|
 | 154 | 52.2% | 37.9% | 32.1% |
-| 308 | 63.2% | 52.2% | 44.3% |
+| 308 | 63.3% | 52.2% | 44.3% |
 | 770 | 74.5% | 69.0% | 61.6% |
 
-Spread labels were right 60%, 71% and 83% of the time. That helps a model that imitates and
+Spread labels were right 60%, 70% and 83% of the time. That helps a model that imitates and
 would mislead one that is rewarded, so they go to `sft.jsonl` with their confidence and never
 into an RL task. `spread_check` in the build summary estimates this from your own answers; it
 read lower than the truth in all three runs.
@@ -111,8 +140,10 @@ read lower than the truth in all three runs.
   One cause can also split into several patterns; give them the same lesson and it is written once.
 - A condition is a correlation. Check a sample before acting on it.
 - Most recorded failures have no check that can judge a fix. Of 4,503, 19 became tasks; the
-  other 1,034 are broken copies.
-- `prove` measures examples in the prompt. Whether training on the data helps is not measured yet.
+  rest are broken copies, each missing one quote, bracket or backslash. The training result
+  is about that repair and says little about other failures: the exam holds 2 recorded ones.
+- The check compares words after quoting is removed, so `'$HOME'` and `"$HOME"` pay the same.
+  `exact` in `result.json` counts only answers identical to the original.
 
 ## Sessions to training data
 
