@@ -225,6 +225,13 @@ class Splits(unittest.TestCase):
         kept, dev = train.split_dev(tasks, 200)
         self.assertEqual(([t["id"] for t in dev], len(kept)), (["17", "18", "19", "20"], 16))
 
+    def test_no_group_is_in_both_training_and_dev(self):
+        tasks = [{"id": f"{g}{i}", "time": "2" if g in "de" else "1", "group": g} for g in "abcdefgh" for i in range(10)]
+        kept, dev = train.split_dev(tasks, 12)
+        # The newest group is held back whole; a second one would take more than a fifth.
+        self.assertEqual(({t["group"] for t in dev}, len(dev), len(kept)), ({"e"}, 10, 70))
+        self.assertNotIn("e", {t["group"] for t in kept})
+
     def test_a_valid_fix_with_other_quotes_is_rewarded_but_not_exact(self):
         task = env.bash_task('echo "a b" && ls "c d', 'echo "a b" && ls "c d"', "eof")
         reply = "```bash\necho 'a b' && ls 'c d'\n```"

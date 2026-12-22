@@ -8,8 +8,12 @@ only on datasets it has never seen, because that is the job: the next pile of ra
     python bench/curator.py OUT          # writes OUT/tasks.jsonl, an environment for `harvest factory load`
     harvest factory --dir HOME load OUT
 
-The records stay with their owners; this script fetches them. Datasets with a
-non-commercial or missing-permission licence are used in the exam only.
+What a model learns from a few datasets is those datasets, so most of the ground is wide and
+shallow: some 200 small tasks from the tasksource collection and web pages with thousands of
+different categories (written by Mixtral, Apache-2.0), next to 42 larger sets.
+
+The records stay with their owners; this script fetches them. Datasets marked non-commercial
+are used in the exam only.
 """
 
 from __future__ import annotations
@@ -102,6 +106,22 @@ EXAM = [
     ("hf:QCRI/CrisisBench-english/humanitarian:train", "text", "class_label", None), ("hf:google-research-datasets/poem_sentiment:train", "verse_text", "label", None),
     ("hf:HuggingFaceH4/no_robots:train", "prompt", "category", None), ("hf:mlburnham/dem_rep_party_platform_topics:train", "premise", "target", None, {"entailment": 0}),
 ]
+TASKSOURCE = ("hf:tasksource/zero-shot-label-nli/default:validation", "hf:tasksource/zero-shot-label-nli/default:test")
+WEB = "hf:MoritzLaurer/synthetic_zeroshot_mixtral_v0.1/mixtral_refinedweb_categories:train"
+# Left out: the exam's own datasets and their relatives, the larger sets above, and tasks that are not about what a record is
+# (two texts to compare, school marks, grammar probes, logic puzzles).
+SKIP = re.compile(
+    r"banking77|ledgar|patent|poem|pubmed|ade_corpus|injection|jailbreak|PromptShield|disaster|crisis|"
+    r"ag_news|dbpedia|yahoo_answers|open_question_type|go_emotions|clinc_oos|language-identification|trec|sst5|rotten|yelp|counterfactual/en|"
+    r"toxic_conv|hate_speech18|hate_speech_off|sms_spam|subjectivity|glue/|tweet_eval/(emotion|irony|offensive)|financial-news-sent|insincere|"
+    r"AmbigNQ|CREAK|FLD|HelpSteer|PARARULE|TuringBench|apt$|avicenna|biored|boolq|clcd|clutrr|com2sense|commonsense|conceptrules|cycic|"
+    r"defeasible|discovery|disrpt|docred|esci|ethics|evidence|faithdial|fever|few_rel|fool-me|gap$|headline_cause|health_fact|hover|humicro|"
+    r"lexical_relation|linguisticprobing|mc_taco|missing-item|nlgraph|numer_sense|parade|paws|phrase_sim|probability_words|proofwriter|regset|"
+    r"scifact|sciie|sem_eval_2010|spartqa|stackoverflow|stepgame|utilit|vitaminc|wands|wice|wiki|ambient|webinstruct|similarity|exaggeration|AES2|"
+    r"blog_author|english-grading|persuasion$|persuasiveness-(eloq|relev|spec|stren)|hotpot|joci|maven|medical_questions|satisf|preco|quac|record/|robust_nli|"
+    r"squad|strategy-qa|super_glue|winowhy|antique|chemprot|ddi/|fnc1|matres|ragtruth|cuad/|maud|streusle|liar|scruples|sharc|CONDAQA|I2D2|seahorse|"
+    r"twentyq|privacy-200k|tab/|wikisql|pdtb|gum$|stac$|circa|slot-type|feasib|websrc|perspectrum|contrastive|unfair_tos")
+PLAIN = {"yes", "no", "true", "false", "unknown", "a", "b"}  # says nothing without the question
 SORTED = ("clinc/", "legacy-datasets/banking77", "bitext/", "ahmedheakl/")  # stored by category, so more pages are needed to meet them all
 MOST = 60  # categories offered at once; a longer list is a random part of it that holds the answer
 FEWEST = 4  # records a category needs to be used
@@ -133,13 +153,63 @@ def fetch(source: tuple, limit: int, cache: Path) -> list[tuple[str, str]]:
     return out
 
 
+def kept(cache: Path, spec: str, limit: int) -> list[dict]:
+    path = cache / (hashlib.sha256(f"{spec} {limit}".encode()).hexdigest()[:16] + ".json")
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(hub.rows(spec, limit), ensure_ascii=False), encoding="utf-8")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def small_tasks(cache: Path) -> dict[str, list[tuple[str, str]]]:
+    """tasksource: rows are (text, "This example is LABEL.", whether that is so)."""
+    out: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for spec in TASKSOURCE:
+        for r in kept(cache, spec, 30_000):
+            label = r["hypothesis"].removeprefix("This example is ").removesuffix(".").strip()
+            if r["labels"] == "entailment" and not SKIP.search(r["task"]) and "non" not in str(r["license_use"]) and len(r["premise"].split()) > 1:
+                out[r["task"]].append((r["premise"], label))
+    usable = {}
+    for task, pairs in out.items():
+        names = Counter(env.clean_label(n) for _, n in pairs)
+        common = {n for n, k in names.items() if k >= FEWEST}
+        if len(common) >= 2 and not common & PLAIN and not any(re.match(r"-?\d", n) for n in common):
+            usable[task] = pairs
+    return usable
+
+
+def web_tasks(cache: Path, side: str = "train") -> list[dict]:
+    """Web pages, each with categories it belongs to and near misses it does not."""
+    pages: dict[str, tuple[list[str], list[str]]] = defaultdict(lambda: ([], []))
+    for r in kept(cache, WEB, 20_000):
+        pages[r["text"]][str(r["labels"]) not in ("0", "entailment")].append(" ".join(r["category"].split()))
+    every = sorted({c for yes, no in pages.values() for c in (*yes, *no) if len(c.split()) <= 6})
+    out = []
+    for n, (text, (yes, no)) in enumerate(sorted(pages.items())):
+        rng = random.Random(text)
+        taken = set(map(env.clean_label, yes))
+        near = [c for c in no if env.clean_label(c) not in taken]
+        if not yes or len(near) < 2 or len(text.split()) < 8:
+            continue
+        right = rng.choice(yes)
+        # Other categories that are true of the page are never offered: the question must have one answer.
+        far = [c for c in rng.sample(every, rng.randint(2, 30)) if env.clean_label(c) not in taken and not any(env.name_words(c) & env.name_words(y) for y in yes)]
+        listed = list({env.clean_label(c): c for c in near[:8] + far}.values())
+        answer = env.NONE if n % 10 == 0 else right
+        if answer == right:
+            listed.append(right)
+        rng.shuffle(listed)
+        out.append({"prompt": env.sort_prompt(text, listed), "solution": answer, "check": {"kind": "label", "reference": answer},
+                    "group": f"web pages {n % 40}", "time": "1", "split": side})
+    return out
+
+
 def readable(name: str) -> str:
     """`declined_card_payment`, `BookRestaurant` -> words."""
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name.replace("_", " ")).strip()
 
 
-def tasks_of(source: tuple, pairs: list[tuple[str, str]], side: str, sort: int, group: int, time: str) -> list[dict]:
-    where = source[0].removeprefix("hf:")
+def tasks_of(where: str, pairs: list[tuple[str, str]], side: str, sort: int, group: int, time: str) -> list[dict]:
     rng = random.Random(where)
     if rng.random() < 0.5 or side == "sealed":  # raw data has names in every style; the exam uses words
         pairs = [(t, readable(n)) for t, n in pairs]
@@ -173,7 +243,7 @@ def tasks_of(source: tuple, pairs: list[tuple[str, str]], side: str, sort: int, 
         if side == "train" and size > 3 and rng.random() < 0.4:
             size = rng.randint(3, size)
         listed, answer = offer(right, size), right
-        if len(names) >= 4 and i % 8 == 0:  # the category is missing, as it is when a pile holds something new
+        if len(names) >= 4 and i % (8 if side == "sealed" else 10) == 0:  # the category is missing, as when a pile holds something new
             listed.remove(right)
             answer = env.NONE
         examples = []
@@ -199,8 +269,9 @@ def tasks_of(source: tuple, pairs: list[tuple[str, str]], side: str, sort: int, 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("out", type=Path)
-    p.add_argument("--sort", type=int, default=300, help="records to sort per training dataset")
-    p.add_argument("--group", type=int, default=40, help="groups to name per training dataset")
+    p.add_argument("--sort", type=int, default=150, help="records to sort per larger training dataset")
+    p.add_argument("--group", type=int, default=20, help="groups to name per larger training dataset")
+    p.add_argument("--small", type=int, default=50, help="records to sort per small task")
     p.add_argument("--rows", type=int, default=1200, help="records fetched per dataset")
     p.add_argument("--cache", type=Path, help="keep fetched records here")
     args = p.parse_args()
@@ -209,17 +280,25 @@ def main() -> None:
     with ThreadPoolExecutor(4) as pool:
         found = list(pool.map(lambda x: fetch(x[0], args.rows * (5 if x[0][0].removeprefix("hf:").startswith(SORTED) else 1), cache), plan))
     tasks = []
-    for n, ((source, side), pairs) in enumerate(zip(plan, found)):
-        # Every ninth training dataset is marked newest, so models are compared on datasets they were not trained on.
-        time = "2" if side == "train" and n % 9 == 4 else "1"
-        got = tasks_of(source, pairs, side, *((args.sort, args.group) if side == "train" else (40, 8)), time)
-        tasks += got
+
+    def add(where: str, pairs: list, side: str, sort: int, group: int, time: str) -> None:
+        got = tasks_of(where, pairs, side, sort, group, time)
+        tasks.extend(got)
         kinds = Counter("none" if t["solution"] == env.NONE else t["check"]["kind"] for t in got)
-        print(f"{side:6} {'dev' if time == '2' else '   '} {source[0][3:]:75} {len(pairs):5} records {len({n for _, n in pairs}):4} categories  {dict(kinds)}", flush=True)
+        print(f"{side:6} {'dev' if time == '2' else '   '} {where:75} {len(pairs):5} records {len({n for _, n in pairs}):4} categories  {dict(kinds)}", flush=True)
+
+    for (source, side), pairs in zip(plan, found):
+        add(source[0].removeprefix("hf:"), pairs, side, *((args.sort, args.group) if side == "train" else (40, 8)), "1")
+    for n, (task, pairs) in enumerate(sorted(small_tasks(cache).items())):
+        # Every tenth is marked newest, so `train --dev` compares models on tasks none of them was trained on.
+        add(f"tasksource {task}", pairs, "train", args.small, 5, "2" if n % 10 == 4 else "1")
+    tasks += (web := web_tasks(cache))
+    print(f"train      web pages {len(web)}")
     args.out.mkdir(parents=True, exist_ok=True)
     with open(args.out / "tasks.jsonl", "w", encoding="utf-8", newline="\n") as fh:
         fh.writelines(json.dumps(t, ensure_ascii=False) + "\n" for t in tasks)
-    print(json.dumps({"tasks": Counter(t["split"] for t in tasks), "out": str(args.out)}))
+    print(json.dumps({"tasks": Counter(t["split"] for t in tasks), "groups": len({t["group"] for t in tasks}),
+                      "dev": sum(t["time"] == "2" for t in tasks), "out": str(args.out)}))
 
 
 if __name__ == "__main__":

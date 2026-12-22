@@ -6,6 +6,12 @@ those answers are given back. The rest is spread, a small CPU classifier is trai
 the result and scored on the official test set, against labelling the same number at random.
 
     python bench/banking77.py [--dir FOLDER] [--budgets 154,308,770]
+
+With --labeller MODEL nobody labels anything. The model sorts the records, once into the 77
+names a person would have listed and once into names it came up with itself. Invented names
+are matched to real kinds by majority, which only the scoring does.
+
+    python bench/banking77.py --labeller pure3si-curator [--url URL]
 """
 
 from __future__ import annotations
@@ -17,11 +23,12 @@ import random
 import sys
 import tempfile
 import urllib.request
+from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from harvest import factory, mine  # noqa: E402
+from harvest import curate, factory, mine  # noqa: E402
 
 URL = "https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/master/banking_data/{}.csv"
 
@@ -45,8 +52,40 @@ def score(train: list[tuple[str, str]], test: list[tuple[str, str]]) -> float:
     return round(sum(g == y for g, (_, y) in zip(guess, test)) / len(test), 3)
 
 
+def by_model(home: Path, mined: dict, truth: dict[str, str], test: list[tuple[str, str]], args) -> None:
+    key = lambda t: " ".join(t.split())  # noqa: E731
+    given = {y.replace("_", " "): y for y in set(truth.values())}
+    for who, own in (("names from a person", False), ("names from the model", True)):
+        place = home / ("own" if own else "given")
+        if not (place / "patterns.json").is_file():
+            factory.save(place, mined)
+        named = curate.names(place, args.labeller, args.url)["names"] if own else sorted(given)
+        got = curate.label(place, args.labeller, args.url, named, args.workers)
+        text = {c["id"]: c["text"] for c in factory.load(place)[1]}
+        said = [(text[c], g["label"], g["confidence"] or 0.0, truth[key(text[c])]) for c, g in factory.guesses(place).items() if g["label"]]
+        if own:
+            seen: dict[str, Counter] = defaultdict(Counter)
+            for _, name, _, real in said:
+                seen[name][real] += 1
+            given_name = {name: kinds.most_common(1)[0][0] for name, kinds in seen.items()}
+        else:
+            given_name = given
+        said.sort(key=lambda r: -r[2])
+        right = [given_name[name] == real for _, name, _, real in said]
+        print(json.dumps({
+            "asked": 0, "who": who, "names": len(named), "labelled": len(said), "of": len(text), "seconds": got["seconds"],
+            "labels_right": round(sum(right) / len(right), 3),
+            "right_by_confidence": [round(sum(part) / len(part), 3) for i in range(5) if (part := right[i * len(right) // 5:(i + 1) * len(right) // 5])],
+            "accuracy": score([(t, given_name[name]) for t, name, _, _ in said], test)}), flush=True)
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
+    p.add_argument("--labeller", help="a model that names and labels the records")
+    p.add_argument("--url", default="http://localhost:11434/v1")
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--home", type=Path, help="keep the labelling here, so a second run goes on from it")
+    p.add_argument("--records", type=int, default=0, help="use only this many records, for a quick look")
     p.add_argument("--dir", type=Path, default=Path(tempfile.gettempdir()) / "banking77")
     p.add_argument("--budgets", default="154,308,770")
     p.add_argument("--confidence", type=float, default=0.8)
@@ -54,6 +93,8 @@ def main() -> None:
     train, test = rows(args.dir, "train"), rows(args.dir, "test")
     truth = {" ".join(t.split()): y for t, y in train}
     key = lambda t: " ".join(t.split())  # noqa: E731
+    if args.records:
+        train = random.Random(0).sample(train, args.records)
     print(json.dumps({"all_labels": len(train), "accuracy": score(train, test)}), flush=True)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -61,6 +102,9 @@ def main() -> None:
         with open(source, "w", encoding="utf-8", newline="") as fh:
             csv.writer(fh).writerows([["text"], *([t] for t, _ in train)])
         mined = mine.records(source, "text", sealed_frac=0)  # the official test set is the sealed part
+        if args.labeller:
+            by_model(args.home or Path(tmp), mined, truth, test, args)
+            return
         for budget in map(int, args.budgets.split(",")):
             home = Path(tmp) / f"b{budget}"
             factory.save(home, mined)

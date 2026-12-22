@@ -39,10 +39,19 @@ def sha256(path: Path) -> str:
 
 
 def split_dev(tasks: list[dict], n: int) -> tuple[list[dict], list[dict]]:
-    """(train, dev): dev is the newest `n` tasks, at most a fifth of them."""
-    order = sorted(tasks, key=lambda t: (t["time"], t["id"]))
-    n = min(n, len(order) // 5)
-    return order[:len(order) - n], order[len(order) - n:]
+    """(train, dev): dev is the newest whole sessions or groups with about `n` tasks, at most a fifth of them.
+    A group with tasks on both sides would make every model look better than it is on new data."""
+    groups: dict[str, list[dict]] = {}
+    for t in sorted(tasks, key=lambda t: (t["time"], t["id"])):
+        groups.setdefault(factory.evidence(t), []).append(t)
+    dev: list[dict] = []
+    for part in sorted(groups.values(), key=lambda g: (g[-1]["time"], g[-1]["id"]), reverse=True):
+        if len(dev) >= n:
+            break
+        if len(dev) + len(part) <= len(tasks) // 5:
+            dev = part + dev
+    held = {t["id"] for t in dev}
+    return [t for g in groups.values() for t in g if t["id"] not in held], dev
 
 
 def exact(task: dict, text: str) -> bool:
