@@ -181,7 +181,7 @@ every label that classifier scores 89.4%.
 | 770 | 74.5% | 69.0% | 61.6% |
 
 *A model that labels, shown what a person said.* The same 308 answers, but a local 4B model sorts
-the other 9,695 messages with the four most similar answered ones in its prompt
+the other 9,691 messages with the four most similar answered ones in its prompt
 (`label` after `answer`; `python bench/banking77.py --labeller MODEL --asked 308`): it labels 8,671
 of them, 83.9% correctly, and the classifier trained on the result scores **80.1%**, against 63.3%
 for spreading and 89.4% for labelling all 10,003. Its confidence means something: from the surest
