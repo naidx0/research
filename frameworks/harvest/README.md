@@ -68,9 +68,22 @@ it is unsure about stay open, and `queue` asks a person about those first.
 {"prompt": "How many metres are 3 km?", "solution": "3000 m", "check": {"kind": "quantity", "value": 3000}, "group": "length"}
 ```
 
-`check.kind` is a built-in judge (`label`, `name`, `bash`, `call`) or your own, in `check.py` as
+`check.kind` is a built-in judge (`label`, `name`, `decision`, `bash`, `call`) or your own, in `check.py` as
 `def check(spec, reply) -> float`. That code runs on your computer and on the trainer. Its
 SHA-256 is part of every task, so the seal over the exam covers the judge too.
+
+**Learn from what people take back.** `log FILE` reads an action log, one decision per line:
+
+```json
+{"seen": "zoom to the anchor", "did": "zoom_in", "result": "corrected", "instead": "goto anchorage", "group": "session 41"}
+```
+
+`result` is `kept`, `corrected`, `undone`, `failed` or `refused`. None of it scores a model, because
+people change their minds: what stood, and what was done instead, is imitated until somebody has
+looked, and `queue` asks about what was undone first. `seen` must hold only what was known at that
+moment. The exam is the newest sessions, answered by a person. Its report counts each kind of mistake
+(`wrong action`, `acted too early`, `held back`) and its cost, which a row can set: a wrong move and a
+needless wait are not the same.
 
 **Audit the judge.** A model trained on a reward learns the reward, mistakes included. `judge`
 gives every exam task's check answers whose verdict is known: the reference written another way,

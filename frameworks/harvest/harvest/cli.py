@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import colab, corpus, curate, factory, judge, mine, plug, rl, serve, sft, signals, stats, train
+from . import actions, colab, corpus, curate, factory, judge, mine, plug, rl, serve, sft, signals, stats, train
 from .sources import HARNESSES, discover
 
 
@@ -66,6 +66,8 @@ def _factory(args) -> int:
         _print(curate.label(home, args.model, args.url, listed, args.workers, args.least))
     elif args.step == "build":
         _print(factory.build(home, args.limit, args.confidence, args.exam))
+    elif args.step == "log":
+        _print(actions.load(home, args.files, args.sealed))
     elif args.step == "load":
         _print(plug.load(home, args.folder, args.sealed))
     elif args.step == "try":
@@ -135,6 +137,10 @@ def _factory_args(sub, filters) -> None:
             w.add_argument("--workers", type=int, default=4)
             w.add_argument("--least", type=float, default=0.5, help="confidence below which a record stays open (default 0.5)")
 
+    g = step.add_parser("log", help="learn from an action log: what was seen, what was done, and whether a person let it stand",
+                        description=actions.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    g.add_argument("files", type=Path, nargs="+", help="JSONL files")
+    g.add_argument("--sealed", type=float, default=0.2, help="share of the newest groups held out (default 0.2)")
     e = step.add_parser("load", help="plug in an RL environment: a folder with tasks.jsonl and optionally check.py, which is run")
     e.add_argument("folder", type=Path)
     e.add_argument("--sealed", type=float, default=0.2, help="share held out when the tasks name no split (default 0.2)")

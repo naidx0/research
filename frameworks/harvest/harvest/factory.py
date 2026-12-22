@@ -106,7 +106,7 @@ def report(home: Path) -> str:
     grouped = sum(bool(c["pattern"]) for c in cases)
     out = [f"# Factory report\n\n{len(cases):,} distinct cases ({splits['train']:,} train, {splits['sealed']:,} sealed), "
            f"{len(meta['patterns'])} patterns covering {grouped / max(1, len(cases)):.0%}.\n"]
-    if meta["kind"] == "records":
+    if meta["kind"] in ("records", "log"):
         out += ["| Pattern | Records | Labels seen | Example |", "|---|---:|---|---|"]
         out += [f"| {p['name']} | {p['records']} | {', '.join(f'{k} {v}' for k, v in p['labels'].items()) or 'none'} | "
                 f"{_cell(p['example'], 110)} |" for p in meta["patterns"][:60]]
@@ -150,8 +150,8 @@ def queue(home: Path, n: int, path: Path) -> dict:
     from .connect import Space, typical
 
     meta, cases = load(home)
-    if meta["kind"] != "records":
-        raise SystemExit("harvest: sessions are reviewed by pattern: `harvest factory decide`")
+    if meta["kind"] not in ("records", "log"):
+        raise SystemExit("harvest: only records and action logs are labelled one by one; sessions are reviewed by pattern: `harvest factory decide`")
     _, labels = decisions(home, cases)
     done = {c["id"] for c in cases if c["label"] or c["id"] in labels}
     train = [c for c in cases if c["split"] == "train"]
@@ -165,8 +165,11 @@ def queue(home: Path, n: int, path: Path) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["id", "split", "pattern", "text", "label"])
-        w.writerows([c["id"], c["split"], c["pattern"] or "", c["text"], ""] for c in picked + exam)
+        log = meta["kind"] == "log"  # a reviewer sees what was done and what became of it
+        w.writerow(["id", "split", "pattern", "text", "label", *(("did", "result", "instead") if log else ())])
+        w.writerows([c["id"], c["split"], c["pattern"] or "", c["text"], "",
+                     *((c["did"], c["result"], guessed.get(c["id"], {}).get("label", "") if c["result"] == "corrected" else "") if log else ())]
+                    for c in picked + exam)
     return {"queue": str(path), "train": len(picked), "sealed": len(exam)}
 
 
@@ -196,7 +199,7 @@ def answer(home: Path, path: Path) -> dict:
 def skeleton(task: dict) -> str:
     """What makes two tasks the same lesson: a record's words, or the reference without paths, numbers and case."""
     kind = task.get("check", {}).get("kind")
-    if kind in ("label", "name"):
+    if kind in ("label", "name", "decision"):
         text = task["prompt"][-1]["content"].casefold()
         return digest(" ".join(re.findall(r"\w+", text)) or text)
     if kind and kind not in env.CHECKS:  # what matters in a plugged-in task is unknown, so only its spacing is ignored
@@ -310,13 +313,16 @@ def build(home: Path, limit: int = 1000, confidence: float = 0.8, exam: int = 20
     elif meta["kind"] == "environment":
         env.use_checks(home / "data/checks")
         tasks = _read(home / "environment.jsonl")
+    elif meta["kind"] == "log":
+        from . import actions
+        tasks, extra = actions.tasks(cases, labels, guesses(home))
     else:
         tasks, extra = record_tasks(cases, labels, guesses(home), confidence)
 
     refused: Counter[str] = Counter()
     skipped = {name for name, d in decided.items() if d["action"] == "skip"}
     kept, seen = [], {}
-    if meta["kind"] == "records":
+    if meta["kind"] in ("records", "log"):
         verdicts = [env.admit(t) for t in tasks]
     else:
         with ThreadPoolExecutor(min(16, (os.cpu_count() or 4) * 2)) as pool:
@@ -343,7 +349,8 @@ def build(home: Path, limit: int = 1000, confidence: float = 0.8, exam: int = 20
     data = home / "data"
     learn = [t for t in kept if t["split"] == "train"]
     # A label nobody confirmed is right most of the time: good enough to imitate, not to pay a reward on.
-    unsure = {"spread": "similar records", "model": "a model's label"}
+    unsure = {"spread": "similar records", "model": "a model's label", "kept": "nobody took it back",
+              "corrected": "done instead of what was taken back"}
     train = [t for t in learn if t["origin"] not in unsure]
     sealed = [t for t in kept if t["split"] == "sealed"]
     # `check` travels as a string so mixed kinds load as one column.

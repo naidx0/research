@@ -64,7 +64,15 @@ def score(tasks: list[dict], texts: list[str], split: str) -> list[dict]:
     with ThreadPoolExecutor(8) as pool:
         rewards = pool.map(lambda x: env.reward(x[0]["check"], x[1]), zip(tasks, texts))
         return [{"task": t["id"], "split": split, "kind": t["check"]["kind"], "origin": t["origin"], "reward": r,
-                 "exact": exact(t, x), "reply": x} for t, x, r in zip(tasks, texts, rewards)]
+                 "exact": exact(t, x), "reply": x, **_wrong(t["check"], x)} for t, x, r in zip(tasks, texts, rewards)]
+
+
+def _wrong(check: dict, text: str) -> dict:
+    """For a decision, the kind of mistake and what it costs."""
+    if check["kind"] != "decision":
+        return {}
+    kind = env.mistake(check, text)
+    return {"mistake": kind, "cost": check["cost"].get(kind, 1) if kind else 0}
 
 
 def rate(rows: list[dict], key: str = "reward") -> float:
@@ -106,6 +114,9 @@ def result(out: Path) -> dict:
         "arms": {a: rate(rows) for a, rows in arms.items()}, **gain(trained, "alone"),
         "over_examples": gain(trained, "with_factory") if "with_factory" in arms else None,
         "exact": {a: rate(rows, "exact") for a, rows in arms.items()}, "dev": dev,
+        **({"mistakes": {a: dict(Counter(r["mistake"] for r in rows if r.get("mistake")).most_common()) for a, rows in arms.items()},
+            "cost": {a: rate([r for r in rows if "cost" in r], "cost") for a, rows in arms.items()}}
+           if any("cost" in r for r in arms["alone"]) else {}),
         "by_kind": {" · ".join(k): {"tasks": n, **{a: rate([r for r in rows if (r["kind"], r["origin"]) == k])
                                                     for a, rows in arms.items()}} for k, n in sorted(kinds.items())},
         "data_sha256": check["data_sha256"], "sealed_sha256": check["sealed_sha256"],

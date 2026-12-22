@@ -91,6 +91,22 @@ def _name(task: dict, rng: random.Random):
         yield "a name already taken", "refuse", taken
 
 
+def _decision(task: dict, rng: random.Random):
+    right, action = task["solution"], env._action(task["solution"])
+    if isinstance(action, str):
+        yield "other case and spacing", "accept", f" {right.upper()}\n"
+    else:
+        yield "JSON laid out another way", "accept", f"```json\n{json.dumps(action, indent=2, ensure_ascii=False)}\n```"
+    if env._rests(action):
+        yield "acting anyway", "refuse", "zoom_in" if isinstance(action, str) else json.dumps([{"tool": "zoom_in", "args": {}}])
+    else:
+        yield "holding back", "refuse", "wait"
+    if isinstance(action, list) and action:
+        yield "one step more", "refuse", json.dumps([*action, {"tool": "another", "args": {}}], ensure_ascii=False)
+        yield "the last step missing", "refuse", json.dumps(action[:-1], ensure_ascii=False)
+    yield "with an explanation", "refuse", f"I would choose {right} here."
+
+
 def _own(task: dict, rng: random.Random):
     yield "with spaces around it", "accept", f"\n {task['solution']} \n"
     yield "the question itself", "refuse", task["prompt"][1]["content"]
@@ -99,12 +115,14 @@ def _own(task: dict, rng: random.Random):
         yield "the start state", "refuse", task["start"]
 
 
-PROBES = {"bash": _bash, "call": _call, "label": _label, "name": _name}
+PROBES = {"bash": _bash, "call": _call, "label": _label, "name": _name, "decision": _decision}
 
 
 def _differ(kind: str, a: str, b: str) -> bool:
     if kind == "name":
         return not env.name_words(a) & env.name_words(b)
+    if kind == "decision":
+        return env._action(a) != env._action(b)
     return env.clean_label(env.answer_text(a)) != env.clean_label(env.answer_text(b))
 
 

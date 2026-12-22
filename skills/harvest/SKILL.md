@@ -117,6 +117,10 @@ Any other data: `factory --dir D mine --from FILE [--text COL --label COL --time
 alone, leave a row blank when unsure, and use `--group` when one customer or document has
 many rows. RL tasks use confirmed labels only.
 
+An app that logs what it did and whether the person let it stand: `factory --dir D log FILE`, then
+`queue`, `answer`, `build`. Never call an undo a wrong answer without a person's look, and never put
+into `seen` anything that was known only later.
+
 To train elsewhere: `reward_funcs=[harvest.env.trl_reward]` on `data/tasks/train.jsonl`.
 
 ## Rules

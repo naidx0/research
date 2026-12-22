@@ -308,6 +308,28 @@ def seal(cases: list[dict], frac: float) -> None:
         c["split"] = "sealed" if c["group"] in sealed else "train"
 
 
+def grouped(cases: list[dict], min_size: int) -> list[dict]:
+    """Give every case its pattern. Groups are found on the training side; the sealed cases only join them."""
+    from .connect import Groups
+
+    train = [c for c in cases if c["split"] == "train"]
+    held = [c for c in cases if c["split"] == "sealed"]
+    groups = Groups([c["text"] for c in train], min_size)
+    for c, g in zip(train + held, groups.of + groups.assign([c["text"] for c in held])):
+        c["pattern"] = g
+    sizes = Counter(c["pattern"] for c in train if c["pattern"] >= 0)
+    names = {g: f"P{i + 1}" for i, (g, _) in enumerate(sizes.most_common())}
+    patterns = []
+    for g, name in names.items():
+        mine = [c for c in train if c["pattern"] == g]
+        example = min((c["text"] for c in mine), key=len)
+        patterns.append({"name": name, "key": digest(example), "example": example, "records": len(mine),
+                         "labels": dict(Counter(c["label"] for c in mine if c["label"]).most_common(5))})
+    for c in cases:
+        c["pattern"] = names.get(c["pattern"])
+    return patterns
+
+
 def _rows_of(path: Path | str, table: str | None):
     if str(path).startswith("hf:"):
         from .hub import rows
@@ -360,8 +382,6 @@ def text_column(rows: list[dict], skip: set[str]) -> str:
 def records(path: Path | str, text: str | None = None, label: str | None = None, time: str | None = None,
             group: str | None = None, table: str | None = None, sealed_frac: float = 0.2, min_size: int = 5) -> dict:
     """Cases (one per distinct record), and patterns over the ones that are not sealed."""
-    from .connect import Groups
-
     raw = [r for r in _rows_of(path, table) if isinstance(r, dict)]
     if not raw:
         raise SystemExit(f"harvest: no records in {path}")
@@ -385,20 +405,6 @@ def records(path: Path | str, text: str | None = None, label: str | None = None,
         if c.pop("conflict", False):
             c["label"] = None
     seal(cases, sealed_frac)
-    train = [c for c in cases if c["split"] == "train"]
-    held = [c for c in cases if c["split"] == "sealed"]
-    groups = Groups([c["text"] for c in train], min_size)
-    for c, g in zip(train + held, groups.of + groups.assign([c["text"] for c in held])):
-        c["pattern"] = g
-    sizes = Counter(c["pattern"] for c in train if c["pattern"] >= 0)
-    names = {g: f"P{i + 1}" for i, (g, _) in enumerate(sizes.most_common())}
-    patterns = []
-    for g, name in names.items():
-        mine = [c for c in train if c["pattern"] == g]
-        example = min((c["text"] for c in mine), key=len)
-        patterns.append({"name": name, "key": digest(example), "example": example, "records": len(mine),
-                         "labels": dict(Counter(c["label"] for c in mine if c["label"]).most_common(5))})
-    for c in cases:
-        c["pattern"] = names.get(c["pattern"])
+    patterns = grouped(cases, min_size)
     return {"kind": "records", "cases": cases, "patterns": patterns, "duplicates": len(raw) - len(cases),
             "columns": fields, "redactions": dict(redactor.counts)}
