@@ -193,8 +193,11 @@ and examines on 24 datasets the model has never seen (1,116 questions; intervals
 | Fully right on unseen datasets | Untrained | Trained (SFT, one pass) | Gain, 95% interval |
 |---|---:|---:|---:|
 | Qwen3-1.7B, on 42 datasets | 25.3% | 47.8% | +15.3 to +30.9 points |
+| Qwen3-1.7B, on 174 datasets and task groups | 25.0% | 49.1% | +17.2 to +31.7 points |
 | Qwen3-4B, on 174 datasets and task groups | 43.5% | 54.1% | +6.1 to +15.5 points |
 
+Four times as many sources made no measurable difference to the 1.7B (+1.3 points, interval -2.1 to
++5.0); the larger model did (+5.0, interval +2.1 to +8.3).
 Much of the 1.7B gain is learning when to answer: untrained it said "none of these" to 67% of records
 that did fit. On 288 of the questions the trained 4B gets 58%, an untrained newer model of its size
 (Qwen3.5-4B) 57%, and Claude Opus 5.6 74%. On bank messages with 154 answers shown, the trained and
