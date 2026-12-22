@@ -12,6 +12,9 @@ names a person would have listed and once into names it came up with itself. Inv
 are matched to real kinds by majority, which only the scoring does.
 
     python bench/banking77.py --labeller pure3si-curator [--url URL]
+
+With --asked N as well, a person first answers the N records `queue` picks, and the model sees
+the most similar of those next to each record it sorts.
 """
 
 from __future__ import annotations
@@ -55,14 +58,26 @@ def score(train: list[tuple[str, str]], test: list[tuple[str, str]]) -> float:
 def by_model(home: Path, mined: dict, truth: dict[str, str], test: list[tuple[str, str]], args) -> None:
     key = lambda t: " ".join(t.split())  # noqa: E731
     given = {y.replace("_", " "): y for y in set(truth.values())}
-    for who, own in (("names from a person", False), ("names from the model", True)):
-        place = home / ("own" if own else "given")
+    for who, own in (("names from a person", False),) if args.asked else (("names from a person", False), ("names from the model", True)):
+        place = home / (f"asked{args.asked}" if args.asked else "own" if own else "given")
         if not (place / "patterns.json").is_file():
             factory.save(place, mined)
+            if args.asked:
+                factory.queue(place, args.asked, place / "q.csv")
+                with open(place / "q.csv", encoding="utf-8", newline="") as fh:
+                    answers = [{**r, "label": truth[key(r["text"])].replace("_", " ")} for r in csv.DictReader(fh)]
+                with open(place / "q.csv", "w", encoding="utf-8", newline="") as fh:
+                    w = csv.DictWriter(fh, answers[0].keys())
+                    w.writeheader()
+                    w.writerows(answers)
+                factory.answer(place, place / "q.csv")
         named = curate.names(place, args.labeller, args.url)["names"] if own else sorted(given)
         got = curate.label(place, args.labeller, args.url, named, args.workers)
-        text = {c["id"]: c["text"] for c in factory.load(place)[1]}
-        said = [(text[c], g["label"], g["confidence"] or 0.0, truth[key(text[c])]) for c, g in factory.guesses(place).items() if g["label"]]
+        cases = factory.load(place)[1]
+        text = {c["id"]: c["text"] for c in cases}
+        told = factory.decisions(place, cases)[1]
+        said = [(text[c], g["label"], g["confidence"] or 0.0, truth[key(text[c])]) for c, g in factory.guesses(place).items()
+                if g["label"] and c not in told]
         if own:
             seen: dict[str, Counter] = defaultdict(Counter)
             for _, name, _, real in said:
@@ -73,10 +88,11 @@ def by_model(home: Path, mined: dict, truth: dict[str, str], test: list[tuple[st
         said.sort(key=lambda r: -r[2])
         right = [given_name[name] == real for _, name, _, real in said]
         print(json.dumps({
-            "asked": 0, "who": who, "names": len(named), "labelled": len(said), "of": len(text), "seconds": got["seconds"],
+            "asked": len(told), "who": who, "names": len(named), "labelled": len(said), "of": len(text), "seconds": got["seconds"],
             "labels_right": round(sum(right) / len(right), 3),
             "right_by_confidence": [round(sum(part) / len(part), 3) for i in range(5) if (part := right[i * len(right) // 5:(i + 1) * len(right) // 5])],
-            "accuracy": score([(t, given_name[name]) for t, name, _, _ in said], test)}), flush=True)
+            "accuracy": score([(t, given_name[name]) for t, name, _, _ in said] + [(text[c], given_name[name]) for c, name in told.items()], test)}),
+            flush=True)
 
 
 def main() -> None:
@@ -86,6 +102,7 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--home", type=Path, help="keep the labelling here, so a second run goes on from it")
     p.add_argument("--records", type=int, default=0, help="use only this many records, for a quick look")
+    p.add_argument("--asked", type=int, default=0, help="records a person labels first")
     p.add_argument("--dir", type=Path, default=Path(tempfile.gettempdir()) / "banking77")
     p.add_argument("--budgets", default="154,308,770")
     p.add_argument("--confidence", type=float, default=0.8)

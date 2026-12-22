@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -34,6 +35,7 @@ NOTEBOOK = PACKAGE / "train.ipynb"
 DATA = ("sft.jsonl", "tasks/train.jsonl", "tasks/sealed.jsonl", "tasks/sealed.sha256")  # no stage reads the preference pairs
 BUSY = ("HTTP 503", "timed out", "no answer", "Allocation refused", "rejected accelerator")  # reasons to try the next GPU type
 SILENCE = 600  # seconds without output; stages print every minute
+STUCK = SILENCE + 60  # after this the CLI itself hangs, as it can when a connection drops; the machine still costs units
 ALLOCATE = 75  # seconds to wait for one GPU type; a free one takes about five
 MACHINES = 4  # how many machines one run may use up
 LIMIT = 25.0  # compute units one run may use
@@ -57,7 +59,7 @@ class Progress:
                       "started": int(time.time() * 1000), "points": []}
         if self.path.is_file():  # the same run going on
             old = json.loads(self.path.read_text(encoding="utf-8"))
-            self.state |= {k: old[k] for k in ("gpu", "started", "points")}
+            self.state |= {k: old[k] for k in ("gpu", "started", "points", "units") if k in old}
         self.write()
 
     def write(self, **changes) -> None:
@@ -97,6 +99,7 @@ class Budget:
 
     def __init__(self, limit: float, reserve: float, progress: Progress):
         self.limit, self.reserve, self.progress = limit, reserve, progress
+        self.before = progress.state.get("units", {}).get("used", 0.0)  # a run that goes on does not get a fresh limit
         self.start, self.silent, self.last = units(), 0, time.monotonic()
         if self.start is None:
             raise OverBudget("harvest: cannot read the Colab balance, so nothing was started; try `colab usage`")
@@ -105,7 +108,11 @@ class Budget:
         self.note(self.start)
 
     def note(self, left: float) -> None:
-        self.progress.write(units={"used": round(self.start - left, 2), "limit": self.limit, "left": left})
+        used = round(self.before + self.start - left, 2)
+        self.progress.write(units={"used": used, "limit": self.limit, "left": left})
+        if used >= self.limit:
+            raise OverBudget(f"harvest: this run used {used:.1f} compute units in all and may use {self.limit:g}; the finished stages are "
+                             "saved, and the same command with a higher --max-units goes on from there")
 
     def watch(self, line: str) -> None:
         """Called for every line a machine prints; one that works prints every minute."""
@@ -119,9 +126,6 @@ class Budget:
         if left is None:
             return
         self.note(left)
-        if self.start - left >= self.limit:
-            raise OverBudget(f"harvest: this run used {self.start - left:.1f} compute units and may use {self.limit:g}; the finished stages are "
-                             "saved, and the same command with a higher --max-units goes on from there")
         if left <= self.reserve:
             raise OverBudget(f"harvest: {left:g} compute units are left and {self.reserve:g} are kept back; the finished stages are saved")
 
@@ -144,10 +148,19 @@ def colab(*args: str, timeout: float = 600, stream: Path | None = None, watch=No
         except subprocess.TimeoutExpired:
             return 124, f"no answer in {timeout:.0f}s"
         return done.returncode, done.stdout
-    lines = []
+    lines, heard, over = [], [time.monotonic()], threading.Event()
     with subprocess.Popen([*command(), *args], bufsize=1, **how) as child, open(stream, "a", encoding="utf-8", newline="\n") as log:
+        def guard() -> None:
+            while not over.wait(min(5, STUCK / 4)):
+                if time.monotonic() - heard[0] > STUCK:
+                    say(f"no word for {STUCK:.0f}s; ending this call")
+                    child.kill()
+                    return
+
+        threading.Thread(target=guard, daemon=True).start()
         try:
             for line in child.stdout:
+                heard[0] = time.monotonic()
                 lines.append(line)
                 log.write(line)
                 log.flush()
@@ -157,6 +170,8 @@ def colab(*args: str, timeout: float = 600, stream: Path | None = None, watch=No
         except BaseException:
             child.kill()
             raise
+        finally:
+            over.set()
     return child.returncode, "".join(lines[-200:])
 
 

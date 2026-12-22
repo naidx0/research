@@ -2,8 +2,10 @@
 
 import json
 import os
+import shutil
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -56,6 +58,9 @@ if args[0] == "exec":
     state["log"][-1] += " " + stage
     if due("lost_in_" + stage): state["live"].clear(); leave(1, "Session appears to be lost (404/401)")
     if due("dropped_in_" + stage): leave(1, "TimeoutError")
+    if due("hangs_in_" + stage):
+        (home / "state.json").write_text(json.dumps(state)); (home / "plan.json").write_text(json.dumps(plan))
+        print("RuntimeError: Connection was lost.", flush=True); import time; time.sleep(60)
     if stage != "setup":
         out = vm / "run/out" / stage; out.mkdir(parents=True, exist_ok=True)
         for rel, text in json.loads((home / "stages.json").read_text())[stage].items():
@@ -145,6 +150,15 @@ class ColabRuns(unittest.TestCase):
         self.assertEqual(len(self.ran("new")), 3)
         self.assertEqual(self.ran("exec"), ["setup", "check", "base", "base", "sft", "grpo"])
 
+    def test_a_cli_that_hangs_after_a_lost_connection_is_ended_and_the_cell_runs_again(self):
+        self.plan(hangs_in_sft=1)
+        with mock.patch.object(colab, "STUCK", 3):
+            began = time.monotonic()
+            colab.run(self.home, {})
+        self.assertLess(time.monotonic() - began, 40)
+        self.assertEqual(self.ran("exec"), ["setup", "check", "base", "sft", "sft", "grpo"])
+        self.assertEqual(self.state()["live"], {})
+
     def test_a_stage_that_keeps_failing_stops_the_machine_and_the_same_command_continues(self):
         self.plan(dropped_in_sft=3, stop_fails=1)
         with self.assertRaises(SystemExit):
@@ -170,8 +184,9 @@ class ColabRuns(unittest.TestCase):
 
     def test_a_run_over_its_limit_stops_the_machine_and_goes_on_later(self):
         with mock.patch.object(colab, "LOOK", 0):
-            for balance, message in (([100, 99, 74], "used 26.0 compute units and may use 25"), ([30, 29, 9.5], "9.5 compute units are left"),
+            for balance, message in (([100, 99, 74], "used 26.0 compute units in all and may use 25"), ([30, 29, 9.5], "9.5 compute units are left"),
                                      ([100, None], "three times in a row")):
+                shutil.rmtree(self.home / "runs", ignore_errors=True)
                 self.plan(balance=balance)
                 with self.assertRaisesRegex(SystemExit, message):
                     colab.run(self.home, {}, keep=True)  # --keep does not outrank the limit
@@ -180,6 +195,22 @@ class ColabRuns(unittest.TestCase):
             self.assertEqual((seen["status"], seen["units"]["limit"]), ("failed", 25))
         self.plan()
         self.assertEqual(colab.run(self.home, {})["trained"], "sft")
+
+    def test_a_run_that_goes_on_has_one_limit_in_all(self):
+        with mock.patch.object(colab, "LOOK", 0):
+            self.plan(balance=[100, 80], dropped_in_check=3)
+            with self.assertRaisesRegex(SystemExit, "check failed three times"):
+                colab.run(self.home, {})
+            self.plan(balance=[80, 74])  # 20 used before and 6 now
+            with self.assertRaisesRegex(SystemExit, "used 26.0 compute units in all"):
+                colab.run(self.home, {})
+            self.assertEqual(self.state()["live"], {})
+            rented = len(self.ran("new"))
+            with self.assertRaisesRegex(SystemExit, "used 26.0 compute units in all"):
+                colab.run(self.home, {})  # used up: nothing is rented to find that out
+            self.assertEqual(len(self.ran("new")), rented)
+            self.plan()
+            self.assertEqual(colab.run(self.home, {}, limit=40)["trained"], "sft")
 
     def test_a_build_during_the_run_does_not_reach_the_next_machine(self):
         self.plan(lost_in_sft=1)
