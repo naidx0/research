@@ -142,7 +142,7 @@ def cheats(task: dict) -> list[str]:
         contract = task["check"]["contract"]
         junk = [{}, dict.fromkeys(contract["required"], "x"), dict.fromkeys(contract["allowed"], "x")]
         return ["", "{}", *(json.dumps({"tool": contract["tool"], "arguments": a}) for a in junk)]
-    return ["", "unknown"]
+    return [""]
 
 
 def admit(task: dict) -> str | None:

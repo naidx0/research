@@ -55,6 +55,16 @@ class Rewards(unittest.TestCase):
         self.assertEqual([paid("C++", "C#"), paid("C++", "C"), paid("\u9000\u6b3e", ""), paid("?", "")], [0.0] * 4)
         self.assertEqual([paid("C++", " c++\n"), paid("Card lost", "**card  lost**."), paid("\u9000\u6b3e", "\u9000\u6b3e"), paid("?", "?")], [1.0] * 4)
 
+    def test_unknown_is_a_label_like_any_other(self):
+        self.assertIsNone(env.admit(env.label_task("x", "unknown", ["unknown", "other"])))
+
+    def test_tasks_from_one_session_count_as_one_piece_of_evidence(self):
+        gains = [1.0] * 30 + [0.0] * 30
+        alone = factory.interval(gains)
+        together = factory.interval(gains, ["s%d" % (i // 10) for i in range(60)])
+        self.assertGreater(alone[0], 0.3)
+        self.assertLess(together[0], 0.2)
+
     def test_the_answer_is_parsed_and_never_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / "ran"

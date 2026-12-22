@@ -61,7 +61,7 @@ def rate(rows: list[dict], key: str = "reward") -> float:
     return round(sum(r[key] for r in rows) / len(rows), 4) if rows else 0.0
 
 
-def result(data: Path, out: Path) -> dict:
+def result(out: Path) -> dict:
     """Join the finished stages into result.json and adapter/. Needs no GPU."""
     settings = json.loads((out / "run.json").read_text(encoding="utf-8"))
     check = json.loads((out / "check/done.json").read_text(encoding="utf-8"))
@@ -80,15 +80,19 @@ def result(data: Path, out: Path) -> dict:
     if any(list(rows) != order for rows in by_task.values()):
         raise SystemExit("harvest: the arms were scored on different exams")
 
+    session = json.loads((out / "sessions.json").read_text(encoding="utf-8"))
+
     def gain(a: str, b: str) -> dict:
         d = [by_task[a][t]["reward"] - by_task[b][t]["reward"] for t in order]
-        return {"gain": round(sum(d) / len(d), 4), "gain_95": factory.interval(d), "fixed": d.count(1.0), "broken": d.count(-1.0)}
+        return {"gain": round(sum(d) / len(d), 4), "gain_95": factory.interval(d, [session[t] for t in order]),
+                "fixed": d.count(1.0), "broken": d.count(-1.0)}
 
     kinds = Counter((r["kind"], r["origin"]) for r in arms["alone"])
     shutil.rmtree(out / "adapter", ignore_errors=True)
     shutil.copytree(out / trained / "adapter", out / "adapter")
     summary = {
         "model": settings["model"], "revision": check["revision"], "trained": trained, "tasks": len(order),
+        "sessions": len({session[t] for t in order}),
         "arms": {a: rate(rows) for a, rows in arms.items()}, **gain(trained, "alone"),
         "over_examples": gain(trained, "with_factory") if "with_factory" in arms else None,
         "exact": {a: rate(rows, "exact") for a, rows in arms.items()}, "dev": dev,
@@ -297,7 +301,7 @@ class Run:
 def stage(name: str, data: Path, out: Path) -> dict:
     done = out / name / "done.json"
     if name == "result":
-        return result(data, out)
+        return result(out)
     if done.is_file():
         print(f"{name}: already done", flush=True)
         return json.loads(done.read_text(encoding="utf-8"))

@@ -384,10 +384,18 @@ def ask(url: str, model: str, prompt: list[dict], temperature: float, seed: int,
         return json.load(response)["choices"][0]["message"].get("content") or ""
 
 
-def interval(differences: list[float]) -> list[float]:
-    """95% bootstrap interval of a mean paired difference."""
-    rng, n = random.Random(0), len(differences)
-    means = sorted(sum(rng.choices(differences, k=n)) / n for _ in range(4000))
+def interval(differences: list[float], groups: list[str] | None = None) -> list[float]:
+    """95% bootstrap interval of a mean paired difference. Items of one group are drawn together:
+    commands from one session resemble each other and are not separate evidence."""
+    parts: dict = defaultdict(lambda: [0.0, 0])
+    for key, d in zip(groups or range(len(differences)), differences):
+        parts[key][0] += d
+        parts[key][1] += 1
+    rng, pool, means = random.Random(0), list(parts.values()), []
+    for _ in range(4000):
+        drawn = rng.choices(pool, k=len(pool))
+        means.append(sum(p[0] for p in drawn) / sum(p[1] for p in drawn))
+    means.sort()
     return [round(means[100], 3), round(means[3899], 3)]
 
 
@@ -435,12 +443,13 @@ def prove(home: Path, model: str, url: str, n: int, think: bool = False, workers
             scores[arm] = [env.reward(t["check"], x) for t, x in zip(exam, texts)]
             replies += [{"task": t["id"], "arm": arm, "reward": r, "reply": x} for t, r, x in zip(exam, scores[arm], texts)]
     gain = [b - a for a, b in zip(scores["alone"], scores["with_factory"])]
+    sessions = [t["time"] or t["id"] for t in exam]
     by_kind = {}
     for key in sorted({(t["check"]["kind"], t["origin"]) for t in exam}):
         rows = [i for i, t in enumerate(exam) if (t["check"]["kind"], t["origin"]) == key]
         by_kind[" · ".join(key)] = {"tasks": len(rows), **{a: round(sum(s[i] for i in rows) / len(rows), 3) for a, s in scores.items()}}
     result = {"model": model, "tasks": len(exam), **{a: round(sum(s) / len(s), 3) for a, s in scores.items()},
-              "gain": round(sum(gain) / len(gain), 3), "gain_95": interval(gain),
+              "gain": round(sum(gain) / len(gain), 3), "gain_95": interval(gain, sessions),
               "fixed": gain.count(1.0), "broken": gain.count(-1.0), "by_kind": by_kind, "seconds": round(time.monotonic() - started, 1)}
     name = re.sub(r"[^\w.-]+", "_", model)
     _write(home / f"proof/{name}.jsonl", replies)

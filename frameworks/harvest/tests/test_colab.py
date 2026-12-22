@@ -80,8 +80,8 @@ class ColabRuns(unittest.TestCase):
         (self.fake / "colab.py").write_text(FAKE, encoding="utf-8")
         task = {**env.label_task("where is my card", "card", ["card", "cash"]), "id": "t0", "origin": "confirmed", "time": ""}
         line = {**task, "check": json.dumps(task["check"])}
-        for side in ("train", "sealed"):
-            factory._write(self.home / f"data/tasks/{side}.jsonl", [line])
+        factory._write(self.home / "data/tasks/train.jsonl", [line])
+        factory._write(self.home / "data/tasks/sealed.jsonl", [{**line, "id": f"t{i}", "time": f"2026-01-{i % 10 + 1:02d}"} for i in range(40)])
         factory._write(self.home / "data/sft.jsonl", [{"messages": task["prompt"], "meta": {"id": "t0"}}])
         (self.home / "data/tasks/sealed.sha256").write_text(train.sha256(self.home / "data/tasks/sealed.jsonl") + "\n")
         check = {"revision": "a" * 40, "data_sha256": "d", "sealed_sha256": "s", "gpu": "T4", "versions": {}}
@@ -151,6 +151,29 @@ class ColabRuns(unittest.TestCase):
         calls = len(self.state()["log"])
         colab.run(self.home, {})  # finished: nothing is rented again
         self.assertEqual(len(self.state()["log"]), calls)
+
+    def test_a_build_during_the_run_does_not_reach_the_next_machine(self):
+        self.plan(lost_in_sft=1)
+        sent, real = [], colab.pack
+
+        def pack(data, out, path):
+            real(data, out, path)
+            sent.append(zipfile.ZipFile(path).read("data/data/sft.jsonl"))
+            (self.home / "data/sft.jsonl").write_text("rebuilt\n")
+
+        with mock.patch.object(colab, "pack", pack):
+            colab.run(self.home, {})
+        self.assertEqual((len(sent), sent[0]), (2, sent[1]))
+
+    def test_a_cli_that_does_not_work_is_reported_at_once(self):
+        (self.fake / "colab.py").write_text("import sys; print('SRE module mismatch'); sys.exit(1)", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "SRE module mismatch"):
+            colab.allocate("harvest-x", ("A100", "T4"))
+
+    def test_the_cli_runs_without_the_launchers_python_home(self):
+        (self.fake / "colab.py").write_text("import os; print(os.environ.get('PYTHONHOME'))", encoding="utf-8")
+        with mock.patch.dict(os.environ, PYTHONHOME=sys.prefix):
+            self.assertEqual(colab.colab("sessions"), (0, "None\n"))
 
     def test_another_running_session_is_named_and_left_alone(self):
         self.plan(none_free=[])
