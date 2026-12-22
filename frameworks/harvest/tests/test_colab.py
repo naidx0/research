@@ -31,6 +31,10 @@ def due(key):
     return bool(left)
 name, vm = opt("-s"), home / "vm"
 state["log"].append(args[0] + (" " + opt("--gpu") if args[0] == "new" else ""))
+if args[0] == "usage":
+    left = plan.get("balance", [100])
+    now = left.pop(0) if len(left) > 1 else left[0]
+    leave(0, f"Current balance: {now} compute units") if now is not None else leave(1, "HTTP 500")
 if args[0] == "sessions":
     leave(0, "\n".join(f"[{n}] gpu | Hardware: {g}" for n, g in state["live"].items()) or "[colab] No active sessions found on server.")
 if args[0] == "new":
@@ -156,6 +160,26 @@ class ColabRuns(unittest.TestCase):
         calls = len(self.state()["log"])
         colab.run(self.home, {})  # finished: nothing is rented again
         self.assertEqual(len(self.state()["log"]), calls)
+
+    def test_nothing_is_rented_without_units_to_spend(self):
+        for balance, message in (([10], "10 compute units are left and 10 are kept back"), ([None], "cannot read the Colab balance")):
+            self.plan(balance=balance)
+            with self.assertRaisesRegex(SystemExit, message):
+                colab.run(self.home, {})
+            self.assertEqual((self.ran("new"), self.state()["live"]), ([], {}))
+
+    def test_a_run_over_its_limit_stops_the_machine_and_goes_on_later(self):
+        with mock.patch.object(colab, "LOOK", 0):
+            for balance, message in (([100, 99, 74], "used 26.0 compute units and may use 25"), ([30, 29, 9.5], "9.5 compute units are left"),
+                                     ([100, None], "three times in a row")):
+                self.plan(balance=balance)
+                with self.assertRaisesRegex(SystemExit, message):
+                    colab.run(self.home, {}, keep=True)  # --keep does not outrank the limit
+                self.assertEqual(self.state()["live"], {})
+            seen = json.loads(next(self.home.glob("runs/*/progress.json")).read_text(encoding="utf-8"))
+            self.assertEqual((seen["status"], seen["units"]["limit"]), ("failed", 25))
+        self.plan()
+        self.assertEqual(colab.run(self.home, {})["trained"], "sft")
 
     def test_a_build_during_the_run_does_not_reach_the_next_machine(self):
         self.plan(lost_in_sft=1)

@@ -104,7 +104,8 @@ Then do the review; it is the part that needs judgment.
    training tasks a model solves sometimes, the ones GRPO can learn from.
 6. `factory train --model NAME` trains on Google Colab (SFT, then GRPO) and scores the result
    on the sealed tasks. It uploads the tasks and spends Colab credits, so it needs the
-   owner's yes. Run it as a background job: half an hour to several hours. If it is cut off,
+   owner's yes. It stops itself at 25 units (`--max-units`) and keeps 10 on the account; never
+   raise either without asking. Run it as a background job: half an hour to several hours. If it is cut off,
    run the same command again. Read `gain_95`, `over_examples` (does training beat showing
    examples?) and `exact` (is the reward being gamed?) in `result.json`. Raise the task
    count first (`build --limit 12000 --exam 1000`); it mattered more than anything else.

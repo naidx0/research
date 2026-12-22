@@ -26,14 +26,17 @@ flowchart LR
 ## The data factory
 
 ```mermaid
-flowchart LR
-  U["Unlabelled data<br/>sessions, CSV, JSONL, SQLite, text"] --> M["mine<br/>groups + the condition behind each"]
-  M --> D["decide / queue<br/>a reviewer names what matters"]
-  D --> B["build<br/>every task gated"]
-  B --> T["RL tasks, SFT rows,<br/>preference pairs, playbook"]
-  T --> R["train<br/>SFT, then GRPO, on Colab"]
-  R --> P["sealed cases<br/>before and after"]
-  P -. "new sessions" .-> M
+flowchart TD
+  subgraph D["Data factory: raw data to an environment"]
+    direction LR
+    M["mine<br/>collect and group"] --> C["names, label, queue, decide<br/>a model or a person curates"] --> B["build<br/>gate every task, seal the exam"]
+  end
+  E["load<br/>an environment made elsewhere"] --> J
+  D --> J
+  subgraph F["Model factory: an environment to a model"]
+    direction LR
+    J["judge<br/>audit the reward"] --> R["train<br/>on Colab"] --> P["sealed exam<br/>before and after"] --> S["serve<br/>run it here"]
+  end
 ```
 
 ```bash
@@ -43,13 +46,37 @@ python -m harvest factory query "unexpected EOF"        # similar cases and what
 python -m harvest factory decide P3 rule --title "Read first" --lesson "Read a file before editing it."
 python -m harvest factory build                         # data/: tasks, sft.jsonl, dpo.jsonl, playbook.md
 python -m harvest factory prove --model qwen3.5:4b      # any OpenAI-compatible endpoint; default local Ollama
+python -m harvest factory judge                         # is the reward fit to train on? exit 1 if not
 python -m harvest factory train --model Qwen/Qwen3-0.6B # a LoRA adapter, trained and scored on Google Colab
+python -m harvest factory serve RUN --as shell-repair   # the trained model in your local Ollama
 
 python -m harvest factory --dir ./tickets mine --from tickets.csv --time created_at --group customer_id
 python -m harvest factory --dir ./tickets queue -n 200  # fill in the label column of queue.csv
 python -m harvest factory --dir ./tickets answer ./tickets/queue.csv
 python -m harvest factory --dir ./tickets build
 ```
+
+**Let a model do the reading.** `names --model M` proposes a category for each group and writes
+`names.json` for you to edit; `label --model M` sorts every open record into those names. Any
+OpenAI-compatible endpoint works (`--url`, default local Ollama). A model's labels are kept
+apart from a person's: they may be imitated, never examined with, never paid a reward on. Records
+it is unsure about stay open, and `queue` asks a person about those first.
+
+**Plug in an environment.** `load FOLDER` takes a folder with `tasks.jsonl`:
+
+```json
+{"prompt": "How many metres are 3 km?", "solution": "3000 m", "check": {"kind": "quantity", "value": 3000}, "group": "length"}
+```
+
+`check.kind` is a built-in judge (`label`, `name`, `bash`, `call`) or your own, in `check.py` as
+`def check(spec, reply) -> float`. That code runs on your computer and on the trainer. Its
+SHA-256 is part of every task, so the seal over the exam covers the judge too.
+
+**Audit the judge.** A model trained on a reward learns the reward, mistakes included. `judge`
+gives every exam task's check answers whose verdict is known: the reference written another way,
+which must be paid, and the reference with a word lost, changed or added, another task's answer,
+every option at once, or nothing, which must not. More than 1% mistakes of either kind and it
+exits 1. `try TASK` scores one answer of yours and says what is wrong with it.
 
 **Training on Colab.** `train` needs the [Colab CLI](https://pypi.org/project/google-colab-cli/),
 signed in. It uploads the code and the built tasks to a machine on your account, runs
@@ -58,6 +85,9 @@ signed in. It uploads the code and the built tasks to a machine on your account,
 (`--gpu A100,L4,T4`), downloads each stage as it finishes, continues on a new machine when one is
 lost, and stops the machine at the end. The same command continues a run that was cut off. To
 use a browser instead, write the bundle with `--pack bundle.zip` and open the notebook in Colab.
+A run stops itself after 25 compute units (`--max-units`) and never takes the account below 10
+(`--reserve`); it reads the balance before it starts and every five minutes, and does not start
+or go on when the balance cannot be read.
 A T4 emulates bf16 and has 16 GB: models up to 4B fit, and models with linear-attention layers
 (Qwen3.5) train too slowly there to be useful.
 
@@ -65,7 +95,7 @@ A T4 emulates bf16 and has 16 GB: models up to 4B fit, and models with linear-at
 commit is the start, the commit is the reference, the tests are the reward, and the task is
 kept only if the reference scores 1 and doing nothing scores 0. None of that needs git. In a
 session log, a call that failed is the start, the call that then worked is the reference, and
-the reward is a check that parses the answer and never runs it. Three checks exist: the shell
+the reward is a check that parses the answer and never runs it. For sessions and labels: the shell
 parses the command and still sees the same words; the call satisfies the contract learned
 from that tool's successful calls; the label is the confirmed one. `build` also tries the known
 ways to score without solving (an empty reply, `true`, the command commented out, quoted or

@@ -36,6 +36,9 @@ BUSY = ("HTTP 503", "timed out", "no answer", "Allocation refused", "rejected ac
 SILENCE = 600  # seconds without output; stages print every minute
 ALLOCATE = 75  # seconds to wait for one GPU type; a free one takes about five
 MACHINES = 4  # how many machines one run may use up
+LIMIT = 25.0  # compute units one run may use
+RESERVE = 10.0  # compute units on the account that no run may touch
+LOOK = 300  # seconds between looks at the balance
 
 
 def command() -> list[str]:
@@ -76,6 +79,51 @@ class Progress:
                 self.state["points"] = [*self.state["points"], {"stage": self.state["stage"], "step": step, key: float(m[1])}][-400:]
         if time.monotonic() - self.last > 2:
             self.write()
+
+
+class OverBudget(SystemExit):
+    pass
+
+
+def units() -> float | None:
+    """Compute units left on the account, or None if Colab did not say."""
+    code, text = colab("usage", timeout=60)
+    found = re.search(r"balance:\s*([\d.,]+)\s*compute units", text)
+    return float(found[1].replace(",", "")) if code == 0 and found else None
+
+
+class Budget:
+    """What a run may spend. A balance that cannot be read is never taken for enough."""
+
+    def __init__(self, limit: float, reserve: float, progress: Progress):
+        self.limit, self.reserve, self.progress = limit, reserve, progress
+        self.start, self.silent, self.last = units(), 0, time.monotonic()
+        if self.start is None:
+            raise OverBudget("harvest: cannot read the Colab balance, so nothing was started; try `colab usage`")
+        if self.start <= reserve:
+            raise OverBudget(f"harvest: {self.start:g} compute units are left and {reserve:g} are kept back, so nothing was started")
+        self.note(self.start)
+
+    def note(self, left: float) -> None:
+        self.progress.write(units={"used": round(self.start - left, 2), "limit": self.limit, "left": left})
+
+    def watch(self, line: str) -> None:
+        """Called for every line a machine prints; one that works prints every minute."""
+        self.progress.line(line)
+        if time.monotonic() - self.last < LOOK:
+            return
+        left, self.last = units(), time.monotonic()
+        self.silent = self.silent + 1 if left is None else 0
+        if self.silent >= 3:
+            raise OverBudget("harvest: the Colab balance could not be read three times in a row; stopping to be safe")
+        if left is None:
+            return
+        self.note(left)
+        if self.start - left >= self.limit:
+            raise OverBudget(f"harvest: this run used {self.start - left:.1f} compute units and may use {self.limit:g}; the finished stages are "
+                             "saved, and the same command with a higher --max-units goes on from there")
+        if left <= self.reserve:
+            raise OverBudget(f"harvest: {left:g} compute units are left and {self.reserve:g} are kept back; the finished stages are saved")
 
 
 def say(text: str) -> None:
@@ -212,13 +260,13 @@ def cells() -> list[dict]:
     return [{"stage": c["metadata"].get("harvest"), "cell": c} for c in notebook["cells"] if c["cell_type"] == "code"]
 
 
-def execute(session: str, cell: dict, out: Path, progress: Progress) -> int:
+def execute(session: str, cell: dict, out: Path, budget: Budget) -> int:
     """Run one cell, keeping its output in the run's own executed copy of the notebook."""
     notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "cell.ipynb"
         path.write_text(json.dumps({**notebook, "cells": [cell]}), encoding="utf-8")
-        code, _ = colab("exec", "-s", session, "-f", str(path), "--timeout", str(SILENCE), stream=out / "run.log", watch=progress.line)
+        code, _ = colab("exec", "-s", session, "-f", str(path), "--timeout", str(SILENCE), stream=out / "run.log", watch=budget.watch)
         ran = path.with_name("cell_output.ipynb")
         if ran.is_file():
             kept = out / "executed.ipynb"
@@ -228,7 +276,7 @@ def execute(session: str, cell: dict, out: Path, progress: Progress) -> int:
     return code
 
 
-def drive(session: str, data: dict[str, bytes], out: Path, progress: Progress) -> bool:
+def drive(session: str, data: dict[str, bytes], out: Path, budget: Budget) -> bool:
     """Run every unfinished stage on one machine. False if the machine was lost on the way."""
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Path(tmp) / "bundle.zip"
@@ -248,8 +296,8 @@ def drive(session: str, data: dict[str, bytes], out: Path, progress: Progress) -
         if name == "result" or (name and (out / name / "done.json").is_file()):
             continue
         for left in (2, 1, 0):
-            progress.begin(name)
-            code = execute(session, item["cell"], out, progress)
+            budget.progress.begin(name)
+            code = execute(session, item["cell"], out, budget)
             if code == 0 and (not name or fetch(session, out, name)):
                 break
             if not is_alive(session):
@@ -261,7 +309,8 @@ def drive(session: str, data: dict[str, bytes], out: Path, progress: Progress) -
     return True
 
 
-def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool = False, bundle: Path | None = None) -> dict:
+def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool = False, bundle: Path | None = None,
+        limit: float = LIMIT, reserve: float = RESERVE) -> dict:
     """Train on Colab and return the result. The same settings and data continue the same run."""
     unknown = set(settings) - set(train.SETTINGS)
     if unknown:
@@ -288,16 +337,18 @@ def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool =
         session = f"harvest-{key}"
         progress = Progress(out, settings["model"])
         try:
+            budget = Budget(limit, reserve, progress)
             for machine in range(MACHINES):
                 if session not in (alive() or []):  # a run cut off on this side finds its machine again
                     progress.write(gpu=allocate(session, route))
-                if drive(session, data, out, progress):
+                if drive(session, data, out, budget):
                     break
                 say(f"starting machine {machine + 2} from the last finished stage")
             else:
                 raise SystemExit(f"harvest: lost {MACHINES} machines; run the same command to go on")
             progress.write(status="done", stage=None)
         except BaseException as exc:
+            keep = keep and not isinstance(exc, OverBudget)
             progress.write(status="failed", error=str(exc) or type(exc).__name__)
             raise
         finally:
