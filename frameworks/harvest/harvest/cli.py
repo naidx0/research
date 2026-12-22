@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import corpus, factory, mine, rl, sft, signals, stats
+from . import colab, corpus, factory, mine, rl, sft, signals, stats, train
 from .sources import HARNESSES, discover
 
 
@@ -59,11 +59,15 @@ def _factory(args) -> int:
     elif args.step == "answer":
         _print(factory.answer(home, args.file))
     elif args.step == "build":
-        _print(factory.build(home, args.limit, args.confidence))
+        _print(factory.build(home, args.limit, args.confidence, args.exam))
     elif args.step == "prove":
         _print(factory.prove(home, args.model, args.url, args.n, args.think, args.workers))
     elif args.step == "difficulty":
         _print(factory.difficulty(home, args.model, args.url, args.n, args.samples, args.workers))
+    elif args.step == "train":
+        settings = {k: v for k in train.SETTINGS if (v := getattr(args, k, None)) is not None}
+        got = colab.run(home, settings, tuple(args.gpu.upper().split(",")), args.keep, args.pack)
+        _print({k: v for k, v in got.items() if k not in ("stages", "settings")})
     return 0
 
 
@@ -104,6 +108,7 @@ def _factory_args(sub, filters) -> None:
 
     b = step.add_parser("build", help="write gated RL tasks, SFT rows, preference pairs and the playbook")
     b.add_argument("--limit", type=int, default=1000, help="broken-copy training tasks to try (default 1000)")
+    b.add_argument("--exam", type=int, default=200, help="broken-copy sealed tasks to try (default 200)")
     b.add_argument("--confidence", type=float, default=0.8, help="lowest confidence for a spread label (default 0.8)")
 
     for name, text, n in (("prove", "score a model on sealed tasks, alone and shown similar solved cases", 100),
@@ -119,8 +124,24 @@ def _factory_args(sub, filters) -> None:
         else:
             v.add_argument("--samples", type=int, default=4)
 
+    t = step.add_parser("train", help="train a LoRA adapter on Google Colab and score it on the sealed tasks",
+                        description="Uploads the built tasks to a Colab machine on your account, runs harvest/train.ipynb there, "
+                                    "brings back every stage and stops the machine. The same command continues a run that was cut off.")
+    t.add_argument("--model", default=train.SETTINGS["model"], help="Hugging Face model (default: %(default)s)")
+    t.add_argument("--gpu", default=",".join(colab.ROUTE), help="GPU types to try, in order (default: %(default)s)")
+    t.add_argument("--keep", action="store_true", help="leave the machine running; it keeps using credits")
+    t.add_argument("--pack", type=Path, metavar="ZIP", help="only write the bundle, to run the notebook in a browser")
+    for flag, kind, text in (("train", int, "training tasks to use, 0 for all"), ("epochs", int, "passes over the data"),
+                             ("rank", int, "LoRA rank"), ("lr", float, "SFT learning rate"), ("batch", int, "SFT batch size"),
+                             ("grpo_steps", int, "GRPO steps, 0 to skip"), ("grpo_pool", int, "tasks sampled to find learnable ones"),
+                             ("seed", int, "random seed"), ("revision", str, "model commit (default: the newest, recorded)")):
+        t.add_argument(f"--{flag.replace('_', '-')}", type=kind, help=f"{text} (default: {train.SETTINGS[flag]})")
+
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # a piped stream on Windows defaults to a code page that lacks most characters
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="harvest", description=__doc__)
     p.add_argument("--corpus", type=Path, default=Path(os.environ.get("HARVEST_CORPUS", Path.home() / ".harvest")),
                    help="corpus directory (default: $HARVEST_CORPUS or ~/.harvest)")

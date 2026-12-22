@@ -23,3 +23,6 @@ Source = "https://github.com/naidx0/research/tree/main/frameworks/harvest"
 
 [tool.setuptools.packages.find]
 include = ["harvest*"]
+
+[tool.setuptools.package-data]
+harvest = ["train.ipynb"]

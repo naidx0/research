@@ -4,6 +4,7 @@ import json
 import os
 import random
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -37,6 +38,22 @@ class Rewards(unittest.TestCase):
         wrong = [self.BAD, 'grep -n "alpha" other.py', f"# {self.GOOD}", *env.cheats(task)]
         self.assertEqual([env.reward(task["check"], w) for w in wrong], [0.0] * len(wrong))
         self.assertIsNone(env.admit(task))
+
+    def test_a_quote_closed_in_the_wrong_place_is_not_paid(self):
+        good = ('cd /srv/app && git log --oneline -20 && grep -rn "alpha beta" src lib tests docs | sort | uniq -c | sort -rn '
+                '| head -20 && echo "all done" && ls -la build out')
+        bad = good.replace('"all done"', '"all done')
+        swallowed = bad + '"'  # parses, but `ls` is now inside the string
+        self.assertIsNone(env.syntax_error(swallowed))
+        check = env.bash_task(bad, good, QUOTE, same_words=True)["check"]
+        self.assertEqual(env.reward(check, swallowed), 0.0)
+        self.assertEqual(env.reward(check, good.replace('"', "'")), 1.0)
+        self.assertEqual(env.reward({**check, "same_words": False}, swallowed), 1.0)  # what the looser rule pays
+
+    def test_labels_that_differ_only_in_symbols_or_script_are_different(self):
+        paid = lambda label, reply: env.reward(env.label_task("x", label, [label])["check"], reply)  # noqa: E731
+        self.assertEqual([paid("C++", "C#"), paid("C++", "C"), paid("\u9000\u6b3e", ""), paid("?", "")], [0.0] * 4)
+        self.assertEqual([paid("C++", " c++\n"), paid("Card lost", "**card  lost**."), paid("\u9000\u6b3e", "\u9000\u6b3e"), paid("?", "?")], [1.0] * 4)
 
     def test_the_answer_is_parsed_and_never_run(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -235,6 +252,29 @@ class Records(unittest.TestCase):
         # Only answers a person gave may pay a reward.
         self.assertEqual(len(factory._tasks(home, "train")), 12)
         self.assertEqual({t["origin"] for s in ("train", "sealed") for t in factory._tasks(home, s)}, {"confirmed"})
+
+    def test_a_near_copy_of_an_exam_record_leaves_training(self):
+        texts = [f"note {chr(97 + i % 26)}{chr(97 + i // 26)} about invoices" for i in range(40)]
+        rows = [{"text": t, "kind": "ab"[i % 2], "at": f"2026-01-{i % 28 + 1:02d}"} for i, t in enumerate(texts)]
+        rows += [{"text": t.upper() + ".", "kind": "ab"[i % 2], "at": "2026-02-01"} for i, t in enumerate(texts[:10])]
+        write_jsonl(self.tmp / "r.jsonl", rows)
+        home = self.tmp / "f"
+        factory.save(home, mine.records(self.tmp / "r.jsonl", "text", "kind", "at"))
+        summary = factory.build(home)
+        self.assertEqual((summary["tasks"], summary["refused"]), ({"train": 30, "sealed": 10}, {"repeats_sealed": 10}))
+        exam = {t["prompt"][-1]["content"].lower().rstrip(".") for t in factory._tasks(home, "sealed")}
+        sft = {r["messages"][1]["content"].lower() for r in factory._read(home / "data/sft.jsonl")}
+        self.assertEqual((len(exam), exam & sft), (10, set()))
+
+    def test_piped_output_is_utf8_whatever_the_code_page(self):
+        write_jsonl(self.tmp / "r.jsonl", [{"text": f"check {i} passed \u2713 \u9000\u6b3e"} for i in range(6)])
+        environ = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"} | {"PYTHONIOENCODING": "cp1252"}
+        call = lambda *a: subprocess.run([sys.executable, "-m", "harvest", "factory", "--dir", str(self.tmp / "f"), *a], env=environ,  # noqa: E731
+                                         cwd=Path(__file__).resolve().parent.parent, capture_output=True)
+        self.assertEqual(call("mine", "--from", str(self.tmp / "r.jsonl"), "--text", "text").returncode, 0)
+        done = call("query", "check passed")
+        self.assertEqual(done.returncode, 0, done.stderr[-500:])
+        self.assertIn("\u2713", done.stdout.decode("utf-8"))
 
     def test_other_formats_redaction_groups_and_conflicts(self):
         rows = [{"who": f"c{i % 10}", "note": f"customer note number {i} about invoice", "kind": "a", "at": f"2026-01-{i % 28 + 1:02d}"}

@@ -5,7 +5,8 @@ scores 0. The same rule works without a repository or a container: the start sta
 call that failed, the reference is a call that worked, and the reward is a check that
 never runs the answer. Three checks:
 
-    bash   the shell parses the command (`bash -n`) and it is still the same command
+    bash   the shell parses the command (`bash -n`) and it is still the same command: word for
+           word when only quoting was broken, 85% of the words when the fix was recorded
     call   the tool call satisfies the contract learned from that tool's successful calls
     label  the answer is the confirmed label
 
@@ -26,7 +27,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 
-SAME = 0.85  # share of words, in order, an answer keeps from the reference command
+SAME = 0.85  # share of words, in order, an answer keeps from a recorded fix
 FENCE = re.compile(r"```[\w-]*\n(.*?)```", re.S)
 THINK = re.compile(r"<think>.*?</think>", re.S)
 
@@ -84,7 +85,10 @@ def _bash(check: dict, text: str) -> float:
     if "<<" in command:  # tasks never need one, and a heredoc can swallow a whole broken command
         return 0.0
     words, wanted = shell_words(command), shell_words(check["reference"])
-    if not words or not wanted or SequenceMatcher(None, words, wanted, autojunk=False).ratio() < SAME:
+    if not words or not wanted:
+        return 0.0
+    # A quote closed in the wrong place parses too, with the rest of the command inside a string.
+    if words != wanted if check.get("same_words") else SequenceMatcher(None, words, wanted, autojunk=False).ratio() < SAME:
         return 0.0
     return 0.0 if syntax_error(command) else 1.0
 
@@ -104,9 +108,14 @@ def _call(check: dict, text: str) -> float:
     return 1.0 if all(args.get(k) == v for k, v in check["keep"].items()) else 0.0
 
 
+def clean_label(text: str) -> str:
+    """A label without case, spacing and the marks a model puts around an answer. C++ and C# stay apart."""
+    text = " ".join(text.casefold().split())
+    return text.strip(" .\"'`*") or text
+
+
 def _label(check: dict, text: str) -> float:
-    clean = lambda s: re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()  # noqa: E731
-    return 1.0 if clean(answer_text(text)) == clean(check["reference"]) else 0.0
+    return 1.0 if clean_label(answer_text(text)) == clean_label(check["reference"]) else 0.0
 
 
 CHECKS = {"bash": _bash, "call": _call, "label": _label}
@@ -159,11 +168,11 @@ def messages(system: str, user: str) -> list[dict]:
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def bash_task(start: str, reference: str, error: str) -> dict:
+def bash_task(start: str, reference: str, error: str, same_words: bool = False) -> dict:
     return {
         "prompt": messages(SHELL_PROMPT, f"Command:\n```bash\n{start}\n```\n\nError:\n{error}"),
         "start": start, "solution": f"```bash\n{reference}\n```",
-        "check": {"kind": "bash", "reference": reference},
+        "check": {"kind": "bash", "reference": reference, "same_words": same_words},
     }
 
 

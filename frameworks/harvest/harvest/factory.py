@@ -176,12 +176,15 @@ def answer(home: Path, path: Path) -> dict:
 # ---------------------------------------------------------------- build
 
 def skeleton(task: dict) -> str:
-    """What makes two tasks the same lesson: the reference without paths, numbers and case."""
+    """What makes two tasks the same lesson: a record's words, or the reference without paths, numbers and case."""
+    if task.get("check", {}).get("kind") == "label":
+        text = task["prompt"][-1]["content"].casefold()
+        return digest(" ".join(re.findall(r"\w+", text)) or text)
     text = re.sub(r"(?:[A-Za-z]:)?(?:[\\/]+[\w.@~+\-]+)+[\\/]*", "P", task["solution"].lower())
     return digest(re.sub(r"\W+", " ", re.sub(r"\d+", "N", text)))
 
 
-def session_tasks(meta: dict, cases: list[dict], commands: list[dict], limit: int) -> list[dict]:
+def session_tasks(meta: dict, cases: list[dict], commands: list[dict], limit: int, exam: int) -> list[dict]:
     """Real failures the checks can judge, then real commands broken the way real ones break."""
     tasks = []
     shells = [c for c in cases if c["tool"] in ("Bash", "bash") and c["fix"] and "<<" not in str(c["args"].get("command"))]
@@ -202,7 +205,7 @@ def session_tasks(meta: dict, cases: list[dict], commands: list[dict], limit: in
             tasks.append({**env.call_task(c["tool"], c["args"], fix["args"], contract, c["error"][:1200]), "origin": "failure",
                           "case": c["id"], "pattern": c["pattern"], "split": c["split"], "time": c["time"]})
     # Broken copies: the original is a reference that is known to have run.
-    room = {"train": limit, "sealed": max(1, limit // 5)}
+    room = {"train": limit, "sealed": exam}
     heads, chosen = Counter(), []
     for c in sorted(commands, key=lambda c: c["id"]):  # ids are hashes: a stable shuffle
         head = (c["split"], *re.findall(r"[\w./-]+", re.sub(r"^\s*cd\s+\S+\s*(?:&&|;)", "", c["text"]))[:2])
@@ -214,8 +217,10 @@ def session_tasks(meta: dict, cases: list[dict], commands: list[dict], limit: in
     with ThreadPoolExecutor(min(16, (os.cpu_count() or 4) * 2)) as pool:
         errors = list(pool.map(lambda x: env.syntax_error(x[1]), chosen))
     for (c, broken), error in zip(chosen, errors):
-        tasks.append({**env.bash_task(broken, c["text"], error or "(the shell accepted it)"), "origin": "broken copy", "case": c["id"],
-                      "pattern": None, "split": c["split"], "time": c["time"]})
+        if not error:  # still a valid command, so nothing shows what to repair
+            continue
+        tasks.append({**env.bash_task(broken, c["text"], error, same_words=True), "origin": "broken copy",
+                      "case": c["id"], "pattern": None, "split": c["split"], "time": c["time"]})
     return tasks
 
 
@@ -244,6 +249,8 @@ def record_tasks(cases: list[dict], labels: dict[str, str], confidence: float) -
             right, total = right + sum(g[i] == known[i] for i in kept), total + len(kept)
         checked = {"kept": total, "of": len(known), "precision": round(right / total, 3) if total else None}
     names = sorted(set(known.values()))
+    if len({env.clean_label(n) for n in names}) < len(names):
+        raise SystemExit(f"harvest: some labels differ only in case or spacing; make them one: {names}")
     tasks = []
     for i, c in enumerate(train):
         if i in known or sure[i] >= confidence:
@@ -261,13 +268,13 @@ def _reply(check: dict, text: str) -> str:
     return f"```bash\n{text}\n```" if check["kind"] == "bash" else text
 
 
-def build(home: Path, limit: int = 1000, confidence: float = 0.8) -> dict:
+def build(home: Path, limit: int = 1000, confidence: float = 0.8, exam: int = 200) -> dict:
     started = time.monotonic()
     meta, cases = load(home)
     decided, labels = decisions(home, cases)
     extra: dict = {}
     if meta["kind"] == "sessions":
-        tasks = session_tasks(meta, cases, _read(home / "commands.jsonl"), limit)
+        tasks = session_tasks(meta, cases, _read(home / "commands.jsonl"), limit, exam)
     else:
         tasks, extra = record_tasks(cases, labels, confidence)
 
@@ -275,14 +282,15 @@ def build(home: Path, limit: int = 1000, confidence: float = 0.8) -> dict:
     skipped = {name for name, d in decided.items() if d["action"] == "skip"}
     kept, seen = [], {}
     if meta["kind"] == "records":
-        verdicts = [None] * len(tasks)  # an exact-match label cannot be gamed or fail its own reference
+        verdicts = [env.admit(t) for t in tasks]
     else:
         with ThreadPoolExecutor(min(16, (os.cpu_count() or 4) * 2)) as pool:
             verdicts = list(pool.map(env.admit, tasks))
     per_pattern: Counter = Counter()
     # Sealed first, so a lesson that exists on both sides stays in the exam and leaves training.
-    for t, why in sorted(zip(tasks, verdicts), key=lambda x: (x[0]["split"] != "sealed", x[0]["origin"] != "failure", x[0]["case"])):
-        key = skeleton(t) if meta["kind"] == "sessions" else t["case"]
+    first = lambda x: (x[0]["split"] != "sealed", x[0]["origin"] not in ("failure", "confirmed"), x[0]["case"])  # noqa: E731
+    for t, why in sorted(zip(tasks, verdicts), key=first):
+        key = skeleton(t)
         if why is None and t["pattern"] in skipped:
             why = "skipped_pattern"
         if why is None and key in seen:
