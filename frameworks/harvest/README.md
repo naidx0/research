@@ -105,7 +105,7 @@ needless wait are not the same.
 gives every exam task's check answers whose verdict is known: the reference written another way,
 which must be paid, and the reference with a word lost, changed or added, another task's answer,
 every option at once, or nothing, which must not. More than 1% mistakes of either kind and it
-exits 1. `try TASK` scores one answer of yours and says what is wrong with it.
+exits 1, as it does for more than 10% on any single way. `try TASK` scores one answer of yours and says what is wrong with it.
 
 **Training on Colab.** `train` needs the [Colab CLI](https://pypi.org/project/google-colab-cli/),
 signed in. It uploads the code and the built tasks to a machine on your account, runs

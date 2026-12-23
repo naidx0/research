@@ -7,7 +7,8 @@ exam task's judge is given answers whose verdict is known without asking it:
     refuse   the reference with one thing wrong: a word lost, changed, moved or added, an argument
              missing, another task's answer, every option at once, nothing at all
 
-A judge that fails on more than one in a hundred of either kind is not fit to train on.
+A judge that fails on more than one in a hundred of either kind is not fit to train on. Nor is one that
+fails on more than one in ten of any single probe: a rare mistake it always makes would drown in the rest.
 """
 
 from __future__ import annotations
@@ -24,6 +25,16 @@ from . import env, factory
 from .corpus import write_atomic
 
 LIMIT = 0.01
+ONE_PROBE = 0.1
+
+
+def sound(rows: list[dict]) -> bool:
+    """Whether the judge is fit to train on, by what every probe tried and failed. One slip is allowed per probe."""
+    for expect in ("accept", "refuse"):
+        mine = [r for r in rows if r["expect"] == expect]
+        if sum(r["failed"] for r in mine) > LIMIT * sum(r["tried"] for r in mine):
+            return False
+    return all(r["failed"] <= max(1, ONE_PROBE * r["tried"]) for r in rows)
 
 
 def _bash(task: dict, rng: random.Random):
@@ -183,7 +194,7 @@ def audit(home: Path, n: int = 300) -> dict:
     right = {"tried": count("accept", "tried"), "refused": count("accept", "failed")}
     wrong = {"tried": count("refuse", "tried"), "accepted": count("refuse", "failed")}
     result = {
-        "ok": right["refused"] <= LIMIT * right["tried"] and wrong["accepted"] <= LIMIT * wrong["tried"],
+        "ok": sound(rows),
         "tasks": len(picked), "right": right, "wrong": wrong, "probes": rows,
         "sealed_sha256": (home / "data/tasks/sealed.sha256").read_text(encoding="utf-8").strip(),
     }

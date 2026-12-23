@@ -71,6 +71,13 @@ class Environments(Temporary):
         self.assertEqual(caught, {"the right answer denied"})
         self.assertEqual(json.loads((self.home / "data/judge.json").read_text(encoding="utf-8")), got)
 
+    def test_a_rare_mistake_the_judge_always_makes_does_not_drown(self):
+        many = {"name": "a word lost", "expect": "refuse", "tried": 2000, "failed": 10}
+        rare = {"name": "acting anyway", "expect": "refuse", "tried": 8, "failed": 1}
+        self.assertTrue(judge.sound([many, rare]))
+        self.assertFalse(judge.sound([many, {**rare, "failed": 8}]))
+        self.assertFalse(judge.sound([{**many, "failed": 21}]))
+
     def test_a_judge_that_trips_over_a_reply_pays_nothing(self):
         plug.load(self.home, self.environment(sums(), "def check(spec, reply):\n    return float(int(reply) == spec['sum'])\n"))
         self.assertEqual(env.reward(factory._tasks(self.home, "sealed")[0]["check"], "no idea"), 0.0)
