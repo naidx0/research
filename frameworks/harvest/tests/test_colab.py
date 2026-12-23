@@ -152,9 +152,8 @@ class ColabRuns(unittest.TestCase):
 
     def test_a_cli_that_hangs_after_a_lost_connection_is_ended_and_the_cell_runs_again(self):
         self.plan(hangs_in_sft=1)
-        with mock.patch.object(colab, "STUCK", 3):
-            began = time.monotonic()
-            colab.run(self.home, {})
+        began = time.monotonic()
+        colab.run(self.home, {})
         self.assertLess(time.monotonic() - began, 40)
         self.assertEqual(self.ran("exec"), ["setup", "check", "base", "sft", "sft", "grpo"])
         self.assertEqual(self.state()["live"], {})

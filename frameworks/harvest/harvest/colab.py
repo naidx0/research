@@ -148,12 +148,12 @@ def colab(*args: str, timeout: float = 600, stream: Path | None = None, watch=No
         except subprocess.TimeoutExpired:
             return 124, f"no answer in {timeout:.0f}s"
         return done.returncode, done.stdout
-    lines, heard, over = [], [time.monotonic()], threading.Event()
+    lines, heard, over, patience = [], [time.monotonic()], threading.Event(), [STUCK]
     with subprocess.Popen([*command(), *args], bufsize=1, **how) as child, open(stream, "a", encoding="utf-8", newline="\n") as log:
         def guard() -> None:
-            while not over.wait(min(5, STUCK / 4)):
-                if time.monotonic() - heard[0] > STUCK:
-                    say(f"no word for {STUCK:.0f}s; ending this call")
+            while not over.wait(1):
+                if time.monotonic() - heard[0] > patience[0]:
+                    say(f"no word for {patience[0]:.0f}s; ending this call")
                     child.kill()
                     return
 
@@ -162,6 +162,8 @@ def colab(*args: str, timeout: float = 600, stream: Path | None = None, watch=No
             for line in child.stdout:
                 heard[0] = time.monotonic()
                 lines.append(line)
+                if line.startswith("RuntimeError: Connection was lost"):  # the CLI often never ends after this, while the machine is paid for
+                    patience[0] = 5
                 log.write(line)
                 log.flush()
                 print(line, end="", file=sys.stderr, flush=True)
