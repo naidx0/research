@@ -12,6 +12,8 @@ from collections import Counter
 
 try:
     import numpy as np
+    from scipy import sparse
+    from scipy.sparse.csgraph import connected_components
     from sklearn.cluster import HDBSCAN, KMeans
     from sklearn.decomposition import TruncatedSVD
     from sklearn.feature_extraction.text import TfidfVectorizer
@@ -21,7 +23,8 @@ try:
 except ImportError as exc:  # pragma: no cover - depends on the environment
     raise SystemExit(f"harvest factory needs scikit-learn 1.3+: pip install 'harvest-sessions[factory]' ({exc})")
 
-SAMPLE = 20_000  # HDBSCAN compares all pairs; larger sets are grouped on a sample and the rest assigned
+SAMPLE = 100_000  # every pair is compared; larger sets are grouped on a sample and the rest assigned
+NEIGHBOURS = 32  # of each item, among which its group is looked for
 NEAR = 0.7  # cosine to a group's centre below which a new item belongs to no known group
 
 ERROR_LINE = re.compile(
@@ -62,6 +65,31 @@ class Space:
         return self._project(self.features.transform(texts))
 
 
+def dense_groups(vectors, size: int):
+    """HDBSCAN over unit vectors: the group of each, or -1. Its own search uses one core and visits every pair in turn.
+    Here all cores find each item's nearest neighbours, and only those links are followed."""
+    points = np.asarray(vectors, np.float32)
+    n = len(points)
+    k, step = min(NEIGHBOURS, n - 1), max(1, 2**26 // n)
+    near, alike = np.empty((n, k), np.int32), np.empty((n, k), np.float32)
+    for a in range(0, n, step):
+        row = points[a:a + step] @ points.T
+        row[np.arange(len(row)), np.arange(a, a + len(row))] = -2  # not its own neighbour
+        near[a:a + step] = np.argpartition(-row, k - 1, axis=1)[:, :k]
+        alike[a:a + step] = np.take_along_axis(row, near[a:a + step], 1)
+    # A zero would mean "no link" in a sparse matrix.
+    apart = np.sqrt(np.maximum(2 - 2 * alike, 1e-12)).astype(np.float64)
+    links = sparse.csr_matrix((apart.ravel(), (np.repeat(np.arange(n), k), near.ravel())), (n, n))
+    links = links.maximum(links.T).tolil()
+    # Islands are joined by links as long as any can be, which never hold a group together.
+    _, island = connected_components(links, directed=False)
+    first = np.unique(island, return_index=True)[1]
+    for i in first[1:]:
+        links[first[0], i] = links[i, first[0]] = 2.0
+    # With distances given, an item is not counted as its own nearest neighbour, so 1 here is 2 over vectors.
+    return HDBSCAN(min_cluster_size=size, min_samples=1, metric="precomputed", copy=True).fit_predict(links.tocsr())
+
+
 class Groups:
     """Groups over texts; `of[i]` is the group of texts[i], or -1."""
 
@@ -95,9 +123,9 @@ class Groups:
         n = len(vectors)
         size = max(2, min(min_size, n // 2))
         if n <= SAMPLE:
-            return HDBSCAN(min_cluster_size=size, min_samples=2, copy=True).fit_predict(vectors)
+            return dense_groups(vectors, size)
         chosen = np.random.default_rng(0).choice(n, SAMPLE, replace=False)
-        sampled = HDBSCAN(min_cluster_size=size, min_samples=2, copy=True).fit_predict(vectors[chosen])
+        sampled = dense_groups(vectors[chosen], size)
         if sampled.max() < 0:
             return np.full(n, -1)
         centres = normalize(np.vstack([vectors[chosen][sampled == g].mean(0) for g in range(sampled.max() + 1)]))

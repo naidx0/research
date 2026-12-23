@@ -296,6 +296,23 @@ class Records(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-500:])
         self.assertIn("\u2713", done.stdout.decode("utf-8"))
 
+    def test_following_only_the_nearest_neighbours_finds_the_groups_that_comparing_all_pairs_finds(self):
+        import numpy as np
+        from sklearn.cluster import HDBSCAN
+
+        from harvest.connect import dense_groups, normalize
+
+        rng = np.random.default_rng(1)
+        for n, kinds, blur in ((3, 1, .1), (40, 2, .01), (900, 12, .08), (900, 40, .15), (900, 900, 1)):
+            centres = rng.normal(size=(kinds, 24))
+            points = normalize(centres[rng.integers(0, kinds, n)] + blur * rng.normal(size=(n, 24)))
+            points[-1] = points[0]  # the same item twice
+            size = max(2, min(5, n // 2))
+            pairs = lambda of: (of[:, None] == of) & (of[:, None] >= 0)  # noqa: E731  who is with whom, whatever the numbers
+            exact = HDBSCAN(min_cluster_size=size, min_samples=2, copy=True).fit_predict(points)
+            found = dense_groups(points, size)
+            self.assertGreaterEqual((pairs(exact) == pairs(found)).mean(), .999, (n, kinds))
+
     def test_other_formats_redaction_groups_and_conflicts(self):
         rows = [{"who": f"c{i % 10}", "note": f"customer note number {i} about invoice", "kind": "a", "at": f"2026-01-{i % 28 + 1:02d}"}
                 for i in range(40)]
