@@ -72,6 +72,22 @@ it is unsure about stay open, and `queue` asks a person about those first.
 `def check(spec, reply) -> float`. That code runs on your computer and on the trainer. Its
 SHA-256 is part of every task, so the seal over the exam covers the judge too.
 
+**Any kind of model.** `train --model M` fine-tunes a chat model. For anything else (a small encoder
+with its own output heads, a tagger, a classifier), put a package `trainer/` next to `tasks.jsonl`:
+
+```python
+def train(work: Path, settings: dict) -> dict: ...      # leave the model in `work`; settings: model, revision, seed, epochs, lr, batch, held_out
+def answer(work: Path, prompts: list) -> list[str]: ...  # one reply per prompt, as a chat model would give it
+```
+
+`train --own --model M` then runs it on the same machine, under the same limits, and scores it on the
+same sealed exam with the same judge, so a 100M-parameter encoder and a 4B chat model stand in one table.
+`held_out` names the groups that choose between models; a trainer must not learn from them. A changed
+trainer is a new run.
+
+**More than one right decision.** A `decision` check may list other right answers in `also`, and the
+environment's own names for not acting in `rest`.
+
 **Learn from what people take back.** `log FILE` reads an action log, one decision per line:
 
 ```json
