@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fixtures import write_jsonl  # noqa: E402
-from harvest import colab, curate, env, factory, hub, judge, mine, plug, serve  # noqa: E402
+from harvest import colab, curate, env, factory, hub, judge, mine, plug, serve, train  # noqa: E402
 
 HAS_SKLEARN = importlib.util.find_spec("sklearn") is not None
 STRICT = "def check(spec, reply):\n    return float(reply.strip() == str(spec['sum']))\n"
@@ -96,6 +96,77 @@ class Environments(Temporary):
         plug.load(self.home, self.environment(sums()))
         colab.run(self.home, {}, bundle=self.tmp / "b.zip")
         self.assertIn("data/data/checks/sum.py", zipfile.ZipFile(self.tmp / "b.zip").namelist())
+
+
+TRAINER = """
+import json
+def train(work, settings):
+    work.mkdir(parents=True)
+    (work / "weights.json").write_text(json.dumps({"plus": 100, "model": settings["model"], "held": sorted(settings["held_out"])}))
+    return {"loss": 0.5}
+def answer(work, prompts):
+    plus = json.loads((work / "weights.json").read_text())["plus"]
+    first = lambda p: int(p[-1]["content"].split()[2])
+    return [str(2 * first(p) + plus) for p in prompts]
+"""
+
+
+class OwnTrainers(Temporary):
+    """A model that is no chat model: the environment says how it is trained and how it answers."""
+    def plugged(self, code: str = TRAINER) -> dict:
+        folder = self.environment(sums())
+        (folder / "trainer/parts").mkdir(parents=True, exist_ok=True)
+        (folder / "trainer/__init__.py").write_text(code, encoding="utf-8")
+        (folder / "trainer/parts/rows.txt").write_text("1", encoding="utf-8")
+        return plug.load(self.home, folder)
+
+    def trained(self) -> dict:
+        out = Path(colab.run(self.home, {"trainer": "own", "model": "any/encoder"}, bundle=self.tmp / "b.zip")["out"])
+        (out / "check").mkdir()
+        (out / "check/done.json").write_text(json.dumps({"revision": "r", "data_sha256": "d", "sealed_sha256": "s", "gpu": "none", "versions": {}}))
+        train.stage("own", self.home, out)
+        return train.stage("result", self.home, out)
+
+    def test_its_model_is_judged_on_the_same_sealed_exam(self):
+        self.assertTrue(self.plugged()["trainer"])
+        got = self.trained()
+        self.assertEqual((got["model"], got["trained"], got["tasks"], got["arms"]), ("any/encoder", "own", 12, {"own": 1.0}))
+        self.assertEqual(len(got["model_sha256"]), 64)
+
+    def test_it_is_told_which_groups_choose_the_model(self):
+        self.plugged()
+        self.trained()
+        run = next((self.home / "runs").iterdir())
+        held = json.loads((run / "own/model/weights.json").read_text())["held"]
+        dev = [json.loads(line) for line in (run / "own/own.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(held), sum(r["split"] == "dev" for r in dev))
+        self.assertGreater(len(held), 0)
+
+    def test_the_trainer_travels_and_a_changed_one_is_another_run(self):
+        import zipfile
+        self.plugged()
+        first = colab.run(self.home, {"trainer": "own"}, bundle=self.tmp / "b.zip")["out"]
+        self.assertLessEqual({"data/data/trainer/__init__.py", "data/data/trainer/parts/rows.txt"}, set(zipfile.ZipFile(self.tmp / "b.zip").namelist()))
+        self.plugged(TRAINER + "# another\n")
+        self.assertNotEqual(first, colab.run(self.home, {"trainer": "own"}, bundle=self.tmp / "b.zip")["out"])
+
+    def test_a_run_without_one_says_so_before_anything_is_rented(self):
+        plug.load(self.home, self.environment(sums()))
+        with self.assertRaisesRegex(SystemExit, "no trainer"):
+            colab.run(self.home, {"trainer": "own"})
+
+
+class Decisions(unittest.TestCase):
+    """What an environment may say about its decisions."""
+    def test_a_second_right_answer_counts_and_nothing_else_does(self):
+        check = {**env.decision_task("why", '[{"tool": "ask"}]')["check"], "also": ["[]"]}
+        self.assertEqual([env.mistake(check, x) for x in ('[{"tool": "ask"}]', "[]", '[{"tool": "zoom"}]')], [None, None, "acted too early"])
+        wrong = [text for _, expect, text in judge._decision({"solution": '[{"tool": "ask"}]', "check": check}, None) if expect == "refuse"]
+        self.assertTrue(wrong and all(env.reward(check, x) == 0.0 for x in wrong))
+
+    def test_an_environment_names_its_own_ways_of_not_acting(self):
+        check = {**env.decision_task("x", '[{"tool": "escalate"}]')["check"], "rest": ["ask"]}
+        self.assertEqual([env.mistake(check, x) for x in ('[{"tool": "claim"}]', '[{"tool": "ask"}]')], ["wrong action", "held back"])
 
 
 class Attempts(Temporary):

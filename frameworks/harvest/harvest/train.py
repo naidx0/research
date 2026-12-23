@@ -2,7 +2,8 @@
 
     python -m harvest.train STAGE --data DIR --out DIR
 
-Stages, in order: check, base, sft, grpo, result. Each one leaves OUT/<stage>/done.json
+Stages, in order: check, base, sft, grpo, result; or check, own, result when the environment
+trains a model its own way (see plug.py). Each one leaves OUT/<stage>/done.json
 and returns at once when that file exists, so a run that lost its machine goes on from
 the last finished stage. `harvest factory train` drives this on Google Colab.
 
@@ -16,6 +17,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import sys
 import threading
 import time
 from collections import Counter
@@ -25,7 +27,8 @@ from pathlib import Path
 from . import env, factory
 from .corpus import write_atomic
 
-STAGES = ("check", "base", "sft", "grpo", "result")
+STAGES = ("check", "base", "sft", "grpo", "own", "result")
+OWN = ("check", "own", "result")
 SETTINGS = {
     "model": "Qwen/Qwen3-1.7B", "revision": None, "seed": 0, "dev": 200, "train": 0,  # train: 0 = every task
     "shots": 3,  # similar solved cases shown to the untrained model for comparison, 0 to skip
@@ -34,8 +37,18 @@ SETTINGS = {
 }
 
 
+def stages(settings: dict) -> tuple[str, ...]:
+    """The stages of a run. `trainer` is no default setting, so the runs made before it existed keep their names."""
+    return OWN if settings.get("trainer") == "own" else tuple(s for s in STAGES if s != "own")
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def folder_sha256(folder: Path) -> str:
+    files = sorted(p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return hashlib.sha256("".join(f"{p.relative_to(folder).as_posix()} {sha256(p)}\n" for p in files).encode()).hexdigest()
 
 
 def split_dev(tasks: list[dict], n: int) -> tuple[list[dict], list[dict]]:
@@ -83,17 +96,18 @@ def result(out: Path) -> dict:
     """Join the finished stages into result.json and adapter/. Needs no GPU."""
     settings = json.loads((out / "run.json").read_text(encoding="utf-8"))
     check = json.loads((out / "check/done.json").read_text(encoding="utf-8"))
-    arms, dev = {}, {}
-    for stage in ("base", "sft", "grpo"):
+    arms, dev, own = {}, {}, settings.get("trainer") == "own"
+    for stage in ("own",) if own else ("base", "sft", "grpo"):
         for path in sorted((out / stage).glob("*.jsonl")):
-            if path.stem in ("alone", "with_factory", "sft", "grpo"):
+            if path.stem in ("alone", "with_factory", "sft", "grpo", "own"):
                 rows = factory._read(path)
                 arms[path.stem] = [r for r in rows if r["split"] == "sealed"]
                 dev[path.stem] = rate([r for r in rows if r["split"] == "dev"])
-    trained = max((a for a in ("sft", "grpo") if a in arms), key=lambda a: dev[a], default=None)
-    if trained is None or "alone" not in arms:
+    trained = max((a for a in ("sft", "grpo", "own") if a in arms), key=lambda a: dev[a], default=None)
+    if trained is None or "alone" not in arms and not own:
         raise SystemExit("harvest: no trained model to report; run the base and sft stages first")
-    order = [r["task"] for r in arms["alone"]]
+    first = arms["own" if own else "alone"]
+    order = [r["task"] for r in first]
     by_task = {a: {r["task"]: r for r in rows} for a, rows in arms.items()}
     if any(list(rows) != order for rows in by_task.values()):
         raise SystemExit("harvest: the arms were scored on different exams")
@@ -105,24 +119,25 @@ def result(out: Path) -> dict:
         return {"gain": round(sum(d) / len(d), 4), "gain_95": factory.interval(d, [session[t] for t in order]),
                 "fixed": d.count(1.0), "broken": d.count(-1.0)}
 
-    kinds = Counter((r["kind"], r["origin"]) for r in arms["alone"])
-    shutil.rmtree(out / "adapter", ignore_errors=True)
-    shutil.copytree(out / trained / "adapter", out / "adapter")
+    kinds = Counter((r["kind"], r["origin"]) for r in first)
+    if not own:
+        shutil.rmtree(out / "adapter", ignore_errors=True)
+        shutil.copytree(out / trained / "adapter", out / "adapter")
     summary = {
         "model": settings["model"], "revision": check["revision"], "trained": trained, "tasks": len(order),
         "sessions": len({session[t] for t in order}),
-        "arms": {a: rate(rows) for a, rows in arms.items()}, **gain(trained, "alone"),
+        "arms": {a: rate(rows) for a, rows in arms.items()}, **({} if own else gain(trained, "alone")),
         "over_examples": gain(trained, "with_factory") if "with_factory" in arms else None,
         "exact": {a: rate(rows, "exact") for a, rows in arms.items()}, "dev": dev,
         **({"mistakes": {a: dict(Counter(r["mistake"] for r in rows if r.get("mistake")).most_common()) for a, rows in arms.items()},
             "cost": {a: rate([r for r in rows if "cost" in r], "cost") for a, rows in arms.items()}}
-           if any("cost" in r for r in arms["alone"]) else {}),
+           if any("cost" in r for r in first) else {}),
         "by_kind": {" · ".join(k): {"tasks": n, **{a: rate([r for r in rows if (r["kind"], r["origin"]) == k])
                                                     for a, rows in arms.items()}} for k, n in sorted(kinds.items())},
         "data_sha256": check["data_sha256"], "sealed_sha256": check["sealed_sha256"],
-        "adapter_sha256": sha256(out / "adapter/adapter_model.safetensors"),
+        **({"model_sha256": folder_sha256(out / "own/model")} if own else {"adapter_sha256": sha256(out / "adapter/adapter_model.safetensors")}),
         "gpu": check["gpu"], "versions": check["versions"], "settings": settings,
-        "stages": {s: json.loads((out / s / "done.json").read_text(encoding="utf-8")) for s in ("check", "base", "sft", "grpo")
+        "stages": {s: json.loads((out / s / "done.json").read_text(encoding="utf-8")) for s in stages(settings)[:-1]
                    if (out / s / "done.json").is_file()},
     }
     write_atomic(out / "result.json", json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
@@ -240,6 +255,24 @@ class Run:
             got["with_factory"] = self.score(model, tok, "base", "with_factory", shots=True)
         return got
 
+    def own(self) -> dict:
+        """The environment trains and asks its own kind of model; the exam and the judge stay the factory's."""
+        import importlib.util
+        folder = self.home / "data/trainer"
+        spec = importlib.util.spec_from_file_location("trainer", folder / "__init__.py", submodule_search_locations=[str(folder)])
+        trainer = sys.modules["trainer"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(trainer)
+        work = self.out / "own/model"
+        shutil.rmtree(work, ignore_errors=True)
+        made = trainer.train(work, {**self.set, "revision": self.revision, "held_out": sorted({factory.evidence(t) for t in self.dev})})
+        rows = []
+        for split, tasks in (("dev", self.dev), ("sealed", self.exam)):
+            rows += score(tasks, trainer.answer(work, [t["prompt"] for t in tasks]), split)
+        factory._write(self.out / "own/own.jsonl", rows)
+        got = {s: {"reward": rate([r for r in rows if r["split"] == s])} for s in ("dev", "sealed")}
+        print(f"  own: {json.dumps(got)}", flush=True)
+        return {**(made or {}), "own": got}
+
     def _amp(self) -> dict:
         import torch
         native = self.precision() is torch.bfloat16
@@ -323,6 +356,9 @@ class Run:
 
 def stage(name: str, data: Path, out: Path) -> dict:
     done = out / name / "done.json"
+    if name not in stages(json.loads((out / "run.json").read_text(encoding="utf-8"))):
+        print(f"{name}: not part of this run", flush=True)
+        return {}
     if name == "result":
         return result(out)
     if done.is_file():

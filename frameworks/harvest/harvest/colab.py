@@ -306,9 +306,10 @@ def drive(session: str, data: dict[str, bytes], out: Path, budget: Budget) -> bo
                     return False
                 raise SystemExit(f"harvest: upload failed: {text.strip()[-300:]}")
             time.sleep(10)
+    todo = train.stages(json.loads((out / "run.json").read_text(encoding="utf-8")))[:-1]
     for item in cells():
         name = item["stage"]
-        if name == "result" or (name and (out / name / "done.json").is_file()):
+        if name and name not in todo or (name and (out / name / "done.json").is_file()):
             continue
         for left in (2, 1, 0):
             budget.progress.begin(name)
@@ -327,7 +328,7 @@ def drive(session: str, data: dict[str, bytes], out: Path, budget: Budget) -> bo
 def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool = False, bundle: Path | None = None,
         limit: float = LIMIT, reserve: float = RESERVE) -> dict:
     """Train on Colab and return the result. The same settings and data continue the same run."""
-    unknown = set(settings) - set(train.SETTINGS)
+    unknown = set(settings) - set(train.SETTINGS) - {"trainer"}
     if unknown:
         raise SystemExit(f"harvest: unknown settings {sorted(unknown)}")
     settings = {**train.SETTINGS, **settings}
@@ -336,6 +337,13 @@ def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool =
     data = {name: (home / "data" / name).read_bytes() for name in DATA}
     text = json.dumps(settings, indent=2, sort_keys=True)
     seal = "".join(hashlib.sha256(data[name]).hexdigest() for name in ("sft.jsonl", "tasks/sealed.jsonl"))
+    if settings.get("trainer") == "own":
+        folder = home / "data/trainer"
+        if not (folder / "__init__.py").is_file():
+            raise SystemExit("harvest: this environment brought no trainer; put a trainer/ folder next to its tasks.jsonl and load it again")
+        seal += train.folder_sha256(folder)
+        data |= {f"trainer/{p.relative_to(folder).as_posix()}": p.read_bytes()
+                 for p in sorted(folder.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
     key = hashlib.sha256((text + seal).encode()).hexdigest()[:8]
     out = home / "runs" / f"{re.sub(r'[^a-z0-9.]+', '-', settings['model'].split('/')[-1].lower())}-{key}"
     out.mkdir(parents=True, exist_ok=True)
@@ -346,7 +354,7 @@ def run(home: Path, settings: dict, route: tuple[str, ...] = ROUTE, keep: bool =
     if bundle:
         pack(data, out, bundle)
         return {"bundle": str(bundle), "out": str(out)}
-    todo = [s for s in train.STAGES[:-1] if not (out / s / "done.json").is_file()]
+    todo = [s for s in train.stages(settings)[:-1] if not (out / s / "done.json").is_file()]
     if todo:
         say(f"{out.name}: {', '.join(todo)}")
         session = f"harvest-{key}"

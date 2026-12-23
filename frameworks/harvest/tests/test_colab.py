@@ -259,6 +259,16 @@ class ColabRuns(unittest.TestCase):
             "data/data/sft.jsonl", "data/data/tasks/train.jsonl", "data/data/tasks/sealed.jsonl", "data/data/tasks/sealed.sha256"})
 
 
+    def test_an_own_trainer_runs_its_stages_and_no_others(self):
+        (self.home / "data/trainer").mkdir()
+        (self.home / "data/trainer/__init__.py").write_text("")
+        self.stages["own"] = {"done.json": self.stages["sft"]["done.json"], "own.jsonl": rows([1] * 36 + [0] * 4, 0.9), "model/weights.bin": "W"}
+        self.plan()
+        got = colab.run(self.home, {"trainer": "own"})
+        self.assertEqual(self.ran("exec"), ["setup", "check", "own"])
+        self.assertEqual(got["arms"], {"own": 0.9})
+
+
 class ProgressLines(unittest.TestCase):
     def test_losses_and_rewards_become_points_of_their_stage(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -84,6 +84,8 @@ def _factory(args) -> int:
         _print(serve.install(args.run if args.run.is_dir() else home / "runs" / args.run, args.name, args.quantize))
     elif args.step == "train":
         settings = {k: v for k in train.SETTINGS if (v := getattr(args, k, None)) is not None}
+        if args.own:
+            settings["trainer"] = "own"
         got = colab.run(home, settings, tuple(args.gpu.upper().split(",")), args.keep, args.pack, args.max_units, args.reserve)
         _print({k: v for k, v in got.items() if k not in ("stages", "settings")})
     return 0
@@ -178,6 +180,7 @@ def _factory_args(sub, filters) -> None:
                         description="Uploads the built tasks to a Colab machine on your account, runs harvest/train.ipynb there, "
                                     "brings back every stage and stops the machine. The same command continues a run that was cut off.")
     t.add_argument("--model", default=train.SETTINGS["model"], help="Hugging Face model (default: %(default)s)")
+    t.add_argument("--own", action="store_true", help="train the way the environment's trainer/ folder says, for a model that is no chat model")
     t.add_argument("--gpu", default=",".join(colab.ROUTE), help="GPU types to try, in order (default: %(default)s)")
     t.add_argument("--max-units", type=float, default=colab.LIMIT, help="stop when this run has used so many compute units (default: %(default)g)")
     t.add_argument("--reserve", type=float, default=colab.RESERVE, help="compute units to leave on the account (default: %(default)g)")

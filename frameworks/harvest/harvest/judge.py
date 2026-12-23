@@ -93,17 +93,21 @@ def _name(task: dict, rng: random.Random):
 
 def _decision(task: dict, rng: random.Random):
     right, action = task["solution"], env._action(task["solution"])
+    also = [env._action(a) for a in task["check"].get("also", ())]
     if isinstance(action, str):
         yield "other case and spacing", "accept", f" {right.upper()}\n"
     else:
         yield "JSON laid out another way", "accept", f"```json\n{json.dumps(action, indent=2, ensure_ascii=False)}\n```"
-    if env._rests(action):
+    for other in task["check"].get("also", ()):
+        yield "another right answer", "accept", other
+    if env._rests(action, task["check"].get("rest", env.REST)):
         yield "acting anyway", "refuse", "zoom_in" if isinstance(action, str) else json.dumps([{"tool": "zoom_in", "args": {}}])
     else:
         yield "holding back", "refuse", "wait"
     if isinstance(action, list) and action:
         yield "one step more", "refuse", json.dumps([*action, {"tool": "another", "args": {}}], ensure_ascii=False)
-        yield "the last step missing", "refuse", json.dumps(action[:-1], ensure_ascii=False)
+        if action[:-1] not in also:
+            yield "the last step missing", "refuse", json.dumps(action[:-1], ensure_ascii=False)
     yield "with an explanation", "refuse", f"I would choose {right} here."
 
 
@@ -162,7 +166,7 @@ def audit(home: Path, n: int = 300) -> dict:
         jobs += [(t, "the reference", "accept", t["solution"]), (t, "nothing", "refuse", "")]
         jobs += [(t, *probe) for probe in PROBES.get(kind, _own)(t, rng)]
         other = rng.choice([o for o in by[kind, t["origin"]] if o is not t] or [t])
-        if _differ(kind, other["solution"], t["solution"]):
+        if _differ(kind, other["solution"], t["solution"]) and not any(not _differ(kind, other["solution"], a) for a in t["check"].get("also", ())):
             jobs.append((t, "another task's answer", "refuse", other["solution"]))
     with ThreadPoolExecutor(min(16, (os.cpu_count() or 4) * 2)) as pool:
         paid = list(pool.map(lambda j: env.reward(j[0]["check"], j[3]), jobs))

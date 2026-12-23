@@ -154,23 +154,24 @@ def _action(text: str):
         return clean_label(text)
 
 
-def _rests(action) -> bool:
+def _rests(action, rest=REST) -> bool:
     """Nothing is done: `wait`, {"tool": "ask"}, an empty list of steps."""
     if isinstance(action, list):
-        return all(map(_rests, action))
+        return all(_rests(a, rest) for a in action)
     if isinstance(action, dict):
         action = action.get("tool") or action.get("action") or ""
-    return str(action) in REST
+    return str(action) in rest
 
 
 def mistake(check: dict, text: str) -> str | None:
-    """What kind of wrong a decision is, or None. A wrong move on a map and a needless wait are not the same."""
-    said, right = _action(text), _action(check["reference"])
-    if said == right:
+    """What kind of wrong a decision is, or None. A wrong move on a map and a needless wait are not the same.
+    `also` lists other right answers, `rest` the environment's own names for not acting."""
+    said, right, rest = _action(text), _action(check["reference"]), check.get("rest", REST)
+    if said == right or any(said == _action(a) for a in check.get("also", ())):
         return None
-    if _rests(right):
-        return "wrong way to hold" if _rests(said) else "acted too early"
-    return "held back" if _rests(said) else "wrong action"
+    if _rests(right, rest):
+        return "wrong way to hold" if _rests(said, rest) else "acted too early"
+    return "held back" if _rests(said, rest) else "wrong action"
 
 
 def _decision(check: dict, text: str) -> float:

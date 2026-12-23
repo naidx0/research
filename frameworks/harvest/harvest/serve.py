@@ -106,6 +106,8 @@ def install(run: Path, name: str, quantize: str = "q8_0") -> dict:
     if not (run / "result.json").is_file():
         raise SystemExit(f"harvest: {run} is not a finished run; it has no result.json")
     result = json.loads((run / "result.json").read_text(encoding="utf-8"))
+    if result.get("trained") == "own":
+        raise SystemExit(f"harvest: the environment's own trainer made this model, so Ollama cannot run it; it is in {run / 'own/model'}")
     if train.sha256(run / "adapter/adapter_model.safetensors") != result["adapter_sha256"]:
         raise SystemExit("harvest: the adapter is not the one this run was scored with")
     missing = [tool for tool in ("uv", "ollama") if not shutil.which(tool)]

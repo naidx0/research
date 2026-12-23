@@ -3,10 +3,15 @@
     tasks.jsonl   {"prompt": "text" or [system, user], "solution": "...", "check": {"kind": "...", ...},
                    "start"?: "...", "group"?: "...", "time"?: "...", "split"?: "train" | "sealed"}
     check.py      def check(spec: dict, reply: str) -> float      # spec is the row's "check"
+    trainer/      a package that trains another kind of model than a chat model:
+                  def train(work: Path, settings: dict) -> dict     # settings: model, revision, seed, epochs, lr, batch, held_out
+                  def answer(work: Path, prompts: list) -> list[str]
 
 It passes the same gate as home-made tasks: the solution must score 1, doing nothing must
 score 0, nothing in training may repeat the exam. From there it is an ordinary factory
-directory: `judge`, `prove` and `train` work on it.
+directory: `judge`, `prove` and `train` work on it. `train --own` uses the folder's trainer, on the
+same machine, with the same limits, the same exam and the same judge. `held_out` names the groups
+that choose between models; a trainer must not learn from them.
 """
 
 from __future__ import annotations
@@ -71,8 +76,12 @@ def load(home: Path, folder: Path, sealed_frac: float = 0.2) -> dict:
     for kind in sorted(own):
         checks.mkdir(parents=True, exist_ok=True)
         (checks / f"{kind}.py").write_bytes(judge)
+    trainer = home / "data/trainer"
+    shutil.rmtree(trainer, ignore_errors=True)
+    if (folder / "trainer/__init__.py").is_file():
+        shutil.copytree(folder / "trainer", trainer, ignore=shutil.ignore_patterns("__pycache__"))
     factory._write(home / "environment.jsonl", tasks)
     factory._write(home / "cases.jsonl", [{"id": t["case"], "text": t["prompt"][1]["content"], "group": t["group"], "pattern": None,
                                            "split": t["split"], "time": t["time"], "label": None} for t in tasks])
     write_atomic(home / "patterns.json", json.dumps({"kind": "environment", "patterns": [], "checks": {k: code for k in sorted(own)}}) + "\n")
-    return {"factory": str(home), "kind": "environment", "checks": sorted(own), **factory.build(home)}
+    return {"factory": str(home), "kind": "environment", "checks": sorted(own), "trainer": trainer.is_dir(), **factory.build(home)}
