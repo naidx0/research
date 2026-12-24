@@ -19,6 +19,7 @@ import os
 import random
 import re
 import time
+import unicodedata
 import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -422,6 +423,9 @@ def ask(url: str, model: str, prompt: list[dict], temperature: float, seed: int,
 
 def chat(url: str, model: str, prompt: list[dict], max_tokens: int, timeout: int, **options) -> dict:
     """The first choice of an OpenAI-compatible endpoint."""
+    # Tokenizers that join a letter with its accent did so in training. Servers built on llama.cpp do not, and then read
+    # Vietnamese typed on a Mac, for one, as other tokens than the model learned.
+    prompt = [{**m, "content": unicodedata.normalize("NFC", m["content"])} if isinstance(m.get("content"), str) else m for m in prompt]
     body = {"model": model, "messages": prompt, "max_tokens": max_tokens, **options}
     headers = {"Content-Type": "application/json"}
     if key := os.environ.get("HARVEST_API_KEY"):

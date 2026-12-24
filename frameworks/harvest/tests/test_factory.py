@@ -217,6 +217,31 @@ class Sessions(unittest.TestCase):
             server.server_close()
         self.assertEqual((result["alone"], result["with_factory"], result["broken"]), (0.0, 1.0, 0))
 
+    def test_a_letter_with_its_accent_apart_reaches_a_model_as_one(self):
+        asked = []
+
+        class Model(BaseHTTPRequestHandler):
+            def do_POST(self):
+                asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"])
+                data = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        prompt = [{"role": "system", "content": "Sort it."}, {"role": "user", "content": "tho\u031b\u0300i tie\u0302\u0301t"}]
+        server = HTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(factory.ask(f"http://127.0.0.1:{server.server_port}/v1", "fake", prompt, 0.0, 0, False), "ok")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(asked, [[prompt[0], {"role": "user", "content": "th\u1eddi ti\u1ebft"}]])
+
 
 TOPICS = {
     "refund": ["I want my money back for order {n}", "please refund order {n} to my card", "refund my money for the order {n}"],
